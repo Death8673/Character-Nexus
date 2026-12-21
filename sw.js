@@ -1,5 +1,5 @@
-const CACHE='character-nexus-standalone-7';
-const ART=[];
+const CACHE='character-nexus-standalone-8';
+const ART=["./assets/smithing.svg","./assets/catalogue.svg","./assets/stamina.svg","./assets/guides.svg","./assets/welcome.svg","./assets/alchemy.svg","./assets/make.svg","./assets/divider.svg"];
 const CORE=['./','./index.html','./style.css','./app.mjs','./rules.mjs','./portrait.mjs','./creation.mjs','./presentation.mjs','./storage.mjs','./export.mjs','./manifest.webmanifest','./icon.svg','./ATTRIBUTION.txt','./data/manifest.json'];
 const sharedArt=new Set(ART.map(path=>new URL(path,self.location.href).href));
 self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(CORE);const manifest=await (await cache.match('./data/manifest.json')).json();await cache.addAll(manifest.files);await cache.addAll(ART);await self.skipWaiting();})()));
