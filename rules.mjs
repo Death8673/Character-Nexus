@@ -1,0 +1,92 @@
+import {portraitUrl,portraitData} from './portrait.mjs';
+import {creationState,effectiveStats,featEligible} from './creation.mjs';
+export const AB=['str','dex','con','int','wis','cha'];
+export const SKILLS={acrobatics:'dex',animalHandling:'wis',arcana:'int',athletics:'str',deception:'cha',history:'int',insight:'wis',intimidation:'cha',investigation:'int',medicine:'wis',nature:'int',perception:'wis',performance:'cha',persuasion:'cha',religion:'int',sleightOfHand:'dex',stealth:'dex',survival:'wis'};
+export const mod=n=>Math.floor((Number(n)-10)/2);
+export const level=c=>c.classes.reduce((a,x)=>a+Number(x.level),0);
+export const proficiency=l=>2+Math.floor((l-1)/4);
+const slotsTable=[[],[2],[3],[4,2],[4,3],[4,3,2],[4,3,3],[4,3,3,1],[4,3,3,2],[4,3,3,3,1],[4,3,3,3,2],[4,3,3,3,2,1],[4,3,3,3,2,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1],[4,3,3,3,2,1,1,1,1],[4,3,3,3,3,1,1,1,1],[4,3,3,3,3,2,1,1,1],[4,3,3,3,3,2,2,1,1]];
+export const mergeCatalogue=records=>[...new Map(records.map(e=>[e.id,e])).values()];
+export function sourceKey(e){let key=String(e.catalogSource||e.source||'Unknown').replace(/,\s*(pg\.|p\.|page)\s*.*$/i,'').normalize('NFKD').replace(/[’']/g,'').toLowerCase().trim();if(['players handbook','dungeon masters guide','basic rules'].includes(key)&&['2014','2024'].includes(e.edition))key+=' ('+e.edition+')';return key;}
+export const isEnabled=(e,config={})=>!(config.disabledEditions||[]).includes(e.edition)&&!(config.disabledSources||[]).includes(sourceKey(e))&&!(config.disabledRecords||[]).includes(e.id);
+export const selectable=(e,edition='2014')=>!!e&&!e.disabled&&e.edition===edition&&['2014','2024'].includes(edition)&&e.approval!=='denied'&&((e.approval!=='reference-only'&&!e.referenceOnly)||e.approval==='allowed');
+export const classEntry=(x,data)=>data.find(d=>d.id===x.id&&d.category==='classes');
+export function newCharacter(id=crypto.randomUUID(),edition='2014'){return {schema:1,id,name:'New adventurer',edition,classes:[{id:'srd:classes:fighter',level:1,subclass:''}],race:'',background:'',stats:Object.fromEntries(AB.map(x=>[x,10])),skills:{},saveOverrides:null,acOverride:null,hpBonus:0,currentHP:null,castingAbility:'',slotsOverride:null,spells:[],feats:[],items:[],attacks:[],features:[],gold:0,notes:'',portraitData:'',portraitUrl:'',guided:false,creationChoices:{},updatedAt:Date.now()};}
+export function derived(c,data){
+ const l=level(c),pb=proficiency(Math.max(1,l)),creation=creationState(c,data),stats=effectiveStats(c,creation),mods=Object.fromEntries(AB.map(a=>[a,mod(stats[a])])),skillProficiencies=Object.fromEntries(Object.keys(SKILLS).map(k=>[k,Math.max(c.skills[k]||0,c.guided?creation.skills[k]||0:0)]));
+ const cls=c.classes.map(x=>classEntry(x,data));
+ let hp=Number(c.hpBonus||0);c.classes.forEach((x,i)=>{let die=Number(cls[i]?.hitDie||0),n=Number(x.level);if(die&&n>0){const fixed=die/2+1;hp+=(i===0?Math.max(1,die+mods.con)+(n-1)*Math.max(1,fixed+mods.con):n*Math.max(1,fixed+mods.con));}});
+ let full=0,half=0,artificer=0,third=0,pact=[0,0],spellClasses=0;
+ c.classes.forEach((x,i)=>{let name=cls[i]?.name?.toLowerCase(), n=Number(x.level),sub=data.find(d=>d.id===x.subclass)?.name?.toLowerCase()||'';
+ if(['bard','cleric','druid','sorcerer','wizard'].includes(name)){full+=n;spellClasses++;}
+ if(['paladin','ranger'].includes(name)&&(c.edition==='2024'||n>=2)){half+=n;spellClasses++;}
+ if(name==='artificer'){artificer+=n;spellClasses++;}
+ if((name==='fighter'&&sub.includes('eldritch knight')||name==='rogue'&&sub.includes('arcane trickster'))&&n>=3){third+=n;spellClasses++;}
+ if(name==='warlock'){pact=[n===1?1:n<11?2:n<17?3:4,Math.min(5,Math.ceil(n/2))];}
+ });
+ let caster=full+Math.floor(half/2)+Math.ceil(artificer/2)+Math.floor(third/3);
+ let slots=slotsTable[Math.min(20,Math.max(0,caster))]||[];
+ // Single-class paladin/ranger use their own ceil-half progression from level 2.
+ if(spellClasses===1&&half>0&&full===0&&third===0) slots=slotsTable[Math.ceil(half/2)]||[];
+ if(spellClasses===1&&third>0&&full===0&&half===0)slots=slotsTable[Math.ceil(third/3)]||[];
+ slots=Array.from({length:9},(_,i)=>Number(c.slotsOverride?.[i]??slots[i]??0));
+ let saves=c.saveOverrides??cls[0]?.saves??[];
+ let casting=c.castingAbility||cls.find(x=>x?.casting)?.casting||'';
+ return {level:l,pb,mods,stats,creation,skillProficiencies,hp:Math.max(1,hp),ac:c.acOverride??10+mods.dex,initiative:mods.dex,slots,pact,casting,spellDC:casting?8+pb+mods[casting]:0,spellAttack:casting?pb+mods[casting]:0,
+ skillMods:Object.fromEntries(Object.entries(SKILLS).map(([k,a])=>[k,mods[a]+pb*skillProficiencies[k]])),saves:Object.fromEntries(AB.map(a=>[a,mods[a]+(saves.includes(a)?pb:0)])),saveProficiencies:saves};
+}
+export function validate(c,data){
+ const errors=[],warnings=[];const l=level(c),creation=creationState(c,data),stats=effectiveStats(c,creation);
+ if(!['2014','2024'].includes(c.edition))errors.push('Unsupported rules profile.');if(c.edition==='2024')warnings.push('2024 preview: verify revised class features, origin feats, spell rules, equipment mastery and other edition-specific mechanics manually.');
+ if(!c.name.trim())errors.push('Enter a character name.');
+ if(!Number.isInteger(l)||l<1||l>20)errors.push('Total level must be 1–20.');
+ if(new Set(c.classes.map(x=>x.id)).size!==c.classes.length)errors.push('Do not repeat a class; increase its level instead.');
+ if(AB.some(a=>!Number.isInteger(c.stats[a])||c.stats[a]<1||c.stats[a]>30))errors.push('Ability scores must be integers from 1 to 30.');
+ for(const x of c.classes){const e=classEntry(x,data);
+ if(!Number.isInteger(x.level)||x.level<1||x.level>20)errors.push('Every class needs a level from 1–20.');
+ if(!e){errors.push('Unknown class; import its local data pack.');continue;}
+ if(!Number.isInteger(e.hitDie)||![6,8,10,12].includes(e.hitDie))errors.push(e.name+' needs a valid hit die.');
+ if(c.classes.length>1&&((e.prereqs||[]).some(([a,n])=>stats[a]<n)||((e.anyPrereqs||[]).length&&!(e.anyPrereqs||[]).some(([a,n])=>stats[a]>=n))))errors.push('Multiclass prerequisites not met: '+e.name);
+ if(x.subclass){let sub=data.find(d=>d.id===x.subclass&&d.category==='subclasses');if(!sub||sub.parent!==e.id.split(':').at(-1)&&sub.parent!==e.id)errors.push('Subclass does not match '+e.name);}
+ }
+ const subclassLevels={Artificer:3,'Blood Hunter':3,Barbarian:3,Bard:3,Cleric:1,Druid:2,Fighter:3,Monk:3,Paladin:3,Ranger:3,Rogue:3,Sorcerer:1,Warlock:1,Wizard:2};
+ for(const x of c.classes){const e=classEntry(x,data),minimum=e?.builder?.subclassLevel??(c.edition==='2024'?3:subclassLevels[e?.name]);if(minimum&&x.subclass&&x.level<minimum)errors.push(e.name+' subclass unlocks at level '+minimum+'.');if(minimum&&!x.subclass&&x.level>=minimum)warnings.push('Choose or verify subclass for '+e.name+'.');}
+ for(const spell of c.spells){let e=data.find(d=>d.id===spell.id),classNames=c.classes.map(x=>classEntry(x,data)?.name).filter(Boolean);if(e?.classes?.length&&!e.classes.some(n=>classNames.includes(n)))warnings.push('Verify spell access (including subclass or feat): '+spell.name);}
+ if(c.guided){
+ if(!c.race)errors.push('Choose a race or species.');if(!c.background)errors.push('Choose a background.');
+ for(const g of creation.groups)if(g.selected.length!==g.choose)errors.push(g.source+': choose '+g.choose+' — '+g.label+'.');
+ for(const name of creation.missing)warnings.push('Manual rules review required: '+name);
+ if(AB.some(a=>stats[a]>30))errors.push('Effective ability score cannot exceed 30.');
+ for(const id of c.feats){const f=data.find(r=>r.id===id);if(f&&!featEligible(f,c,data,creation))errors.push('Feat prerequisites not met: '+f.name);}
+ }
+ if(c.attacks.some(a=>!a.name.trim()||!Number.isInteger(a.bonus)||!a.damage.trim()))errors.push('Every attack needs a name, integer attack bonus and damage expression.');
+ const selected=[...c.classes.flatMap(x=>[x.id,x.subclass]),c.race,c.background,...c.feats,...c.items.map(x=>x.id),...c.spells.map(x=>x.id)].filter(Boolean);
+ for(const id of new Set(selected)){let e=data.find(d=>d.id===id);
+ if(!e)warnings.push('Unresolved option: '+id);
+ else if(!selectable(e,c.edition))errors.push('Not permitted by content settings or selected edition: '+e.name);
+ }
+ const d=derived(c,data);if(c.classes.some(x=>classEntry(x,data)?.name==='Blood Hunter'&&data.find(y=>y.id===x.subclass)?.name.includes('Profane Soul')))warnings.push('Profane Soul pact spells need manual slot overrides.');
+ if(d.pact[0])warnings.push('Pact slots are separate; Avrae import needs manual pact counters or slot overrides.');
+ if(c.classes.length>1&&new Set(c.classes.map(x=>classEntry(x,data)?.casting).filter(Boolean)).size>1)warnings.push('Avrae Google Sheets exports one default casting ability; verify individual spell overrides.');
+ if(c.attacks.length>27)errors.push('Avrae export supports at most 27 attacks.');
+ return {errors,warnings:[...new Set(warnings)]};
+}
+export function normalizeCharacter(raw){if(!raw||raw.schema!==1||!['2014','2024'].includes(raw.edition)||typeof raw.name!=='string'||!Array.isArray(raw.classes)||!raw.classes.length||raw.classes.length>20)throw Error('Unsupported Nexus character file.');
+ let c={...newCharacter(undefined,raw.edition),...raw,guided:raw.guided===true,creationChoices:raw.creationChoices&&typeof raw.creationChoices==='object'&&!Array.isArray(raw.creationChoices)?raw.creationChoices:{},id:crypto.randomUUID(),updatedAt:Date.now()};
+ c.portraitUrl=portraitUrl(raw.portraitUrl||'');c.portraitData=portraitData(raw.portraitData||'');
+ if(!c.stats||AB.some(a=>!Number.isInteger(c.stats[a])||c.stats[a]<1||c.stats[a]>30))throw Error('Invalid ability scores.');
+ for(const x of c.classes)if(typeof x.id!=='string'||!Number.isInteger(x.level)||x.level<1||x.level>20)throw Error('Invalid class data.');
+ if(level(c)>20)throw Error('Total level exceeds 20.');
+ for(const k of ['spells','items','attacks','feats','features'])if(!Array.isArray(c[k]))throw Error('Invalid '+k);
+ if(!c.skills||Object.values(c.skills).some(v=>![0,1,2].includes(v)))throw Error('Invalid skills.');
+ if(c.spells.some(x=>!x||typeof x.id!=='string'||typeof x.name!=='string'||!Number.isInteger(x.level)||x.level<0||x.level>9)||c.items.some(x=>!x||typeof x.id!=='string'||typeof x.name!=='string'||!Number.isInteger(x.qty)||x.qty<1)||c.attacks.some(x=>!x||typeof x.name!=='string'||typeof x.damage!=='string'||!Number.isInteger(x.bonus))||c.feats.some(x=>typeof x!=='string')||c.features.some(x=>typeof x!=='string'))throw Error('Invalid character selections.');
+ return c;
+}
+export function normalizePack(raw){if(raw?.schema!==1||!Array.isArray(raw.entries)||raw.entries.length>20000)throw Error('Expected Nexus pack schema 1.');
+ const ids=new Set();return raw.entries.map(e=>{if(!e||typeof e.id!=='string'||!e.id||ids.has(e.id)||!['classes','subclasses','races','backgrounds','feats','spells','items'].includes(e.category)||typeof e.name!=='string'||!e.name.trim()||!['2014','2024'].includes(e.edition))throw Error('Invalid or duplicate pack record.');
+ ids.add(e.id);if(!e.source||!e.rights)throw Error('Every pack entry needs source and rights metadata.');
+ if(e.details&&!Array.isArray(e.details))throw Error('Details must be an array.');
+ if(e.category==='classes'&&(![6,8,10,12].includes(e.hitDie)||!Array.isArray(e.saves)||e.saves.some(a=>!AB.includes(a))))throw Error('Class requires hit die and saves.');
+ if(e.category==='spells'&&(!Number.isInteger(e.level)||e.level<0||e.level>9))throw Error('Spell level must be 0–9.');
+ return {...e,approval:'unverified',local:true};});
+}
