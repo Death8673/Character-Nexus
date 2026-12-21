@@ -1,4 +1,4 @@
-const CACHE='character-nexus-standalone-22';
+const CACHE='character-nexus-standalone-23';
 const ART=["./assets/smithing.svg","./assets/catalogue.svg","./assets/stamina.svg","./assets/guides.svg","./assets/welcome.svg","./assets/alchemy.svg","./assets/make.svg","./assets/divider.svg"];
 const CORE=['./','./index.html','./style.css','./app.mjs','./import.mjs','./coverage.mjs','./metadata.mjs','./guide-summaries.mjs','./class-enrichment.mjs','./rules.mjs','./portrait.mjs','./creation.mjs','./presentation.mjs','./storage.mjs','./export.mjs','./manifest.webmanifest','./icon.svg','./ATTRIBUTION.txt','./data/manifest.json'];
 const sharedArt=new Set(ART.map(path=>new URL(path,self.location.href).href));
