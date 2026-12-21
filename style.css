@@ -92,3 +92,5 @@ footer{max-width:1380px;border-top:1px solid #715739;text-align:center;padding:2
 .spell-checklist .row select{max-width:100%;min-width:0}.spell-checklist .row{align-items:center}.spell-check-row small{max-width:35%;overflow-wrap:anywhere}
 
 .catalogue-features{margin-top:24px}.progression-scroll{overflow-x:auto;max-width:100%;margin:12px 0 24px}.progression-table{width:100%;border-collapse:collapse;font-size:.9rem}.progression-table th,.progression-table td{padding:9px;border-bottom:1px solid #49375a;text-align:left;vertical-align:top}.progression-table th{color:#e6c88e}.progression-table tr:nth-child(even){background:#ffffff05}.feature-block{border-top:1px solid #49375a;padding:12px 0}.feature-block h4{color:#e6c88e;font-size:1.05rem;margin:0 0 8px}.feature-block p{line-height:1.6;margin:6px 0;white-space:pre-wrap}
+
+.catalogue-status{border-left:2px solid #b89b65;padding:8px 12px;margin:14px 0;background:#ffffff05}.catalogue-status p{margin:4px 0;font-size:.85rem}.catalogue-features>button{margin:4px;white-space:normal}
