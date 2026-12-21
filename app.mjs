@@ -61,7 +61,7 @@ function renderVault(){ $('char-list').replaceChildren(...chars.map(c=>button(el
  const metrics=el('div',{class:'metrics'},[['Level',d.level],['Proficiency',sign(d.pb)],['Max HP',d.hp],['AC',d.ac],['Initiative',sign(d.initiative)]].map(([n,x])=>el('div',{class:'metric'},el('small',{},n),el('b',{},x))));
  let nav=el('nav',{class:'sheet-tabs'},tabs.map(t=>button(t,()=>{tab=t;renderVault();},{'aria-pressed':t===tab})));
  const content=tab==='Build'?buildWizard(c,d):tab==='Overview'?overview(c,d):tab==='Creation'?creationPanel(c,d):tab==='Skills'?skills(c,d):tab==='Spells'?spells(c,d):tab==='Inventory'?inventory(c):tab==='Actions'?actions(c,d):tab==='Features'?features(c):tab==='Portrait'?portraitPanel(c):exportPanel(c,v,d);
- $('sheet').replaceChildren(head,metrics,nav,content);
+ const idx=tabs.indexOf(tab);const navigate=t=>{tab=t;renderVault();$('sheet').querySelector('.sheet-tabs')?.scrollIntoView({block:'start',behavior:'smooth'});};const bottom=tab==='Build'?null:el('div',{class:'sheet-bottom-nav'},button(idx>0?'Back · '+tabs[idx-1]:'Back',()=>navigate(tabs[idx-1]),{disabled:idx<=0}),button(idx<tabs.length-1?'Next · '+tabs[idx+1]:'Next',()=>navigate(tabs[idx+1]),{disabled:idx>=tabs.length-1}));$('sheet').replaceChildren(head,metrics,nav,content,...(bottom?[bottom]:[]));
 }
 const panel=(heading,...kids)=>el('div',{class:'panel'},el('h3',{},heading),...kids);
 function creationPanel(c,d){
