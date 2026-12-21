@@ -1,3 +1,4 @@
+import {enrichClass} from './class-enrichment.mjs';
 import {guideSummary} from './guide-summaries.mjs';
 import {structuredDetails} from './metadata.mjs';
 import {coverage} from './coverage.mjs';
@@ -23,7 +24,7 @@ function show(id){for(let part of ['compendium','characters','data']){$(part).hi
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('offline-install').hidden=false;});$('offline-install').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;$('offline-install').hidden=true;}};
 function download(filename,blob){let url=URL.createObjectURL(blob),a=el('a',{href:url,download:filename});a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 const jsonDownload=(n,data)=>download(n,new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-function refreshData(){data=mergeCatalogue([...base,...packs.flatMap(p=>p.entries)]).map(e=>({...e,approval:Object.hasOwn(policy,e.id)?policy[e.id]:e.approval,disabled:!isEnabled(e,config)}));const options=[...new Map(data.map(e=>[sourceKey(e),displaySource(e.catalogSource||e.source).replace(/,\s*(pg\.|p\.|page)\s*.*$/i,'')+(sourceKey(e).endsWith('(2024)')&&!/2024/.test(e.catalogSource||e.source)?' (2024)':'')])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));let previous=$('source').value;$('source').replaceChildren(el('option',{value:''},'All sources'),el('option',{value:'local'},'Local packs'),...options.map(([k,n])=>el('option',{value:'book:'+k},n)));$('source').value=[...$('source').options].some(o=>o.value===previous)?previous:'';renderCompendium();}
+function refreshData(){data=mergeCatalogue([...base.map(enrichClass),...packs.flatMap(p=>p.entries)]).map(e=>({...e,approval:Object.hasOwn(policy,e.id)?policy[e.id]:e.approval,disabled:!isEnabled(e,config)}));const options=[...new Map(data.map(e=>[sourceKey(e),displaySource(e.catalogSource||e.source).replace(/,\s*(pg\.|p\.|page)\s*.*$/i,'')+(sourceKey(e).endsWith('(2024)')&&!/2024/.test(e.catalogSource||e.source)?' (2024)':'')])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));let previous=$('source').value;$('source').replaceChildren(el('option',{value:''},'All sources'),el('option',{value:'local'},'Local packs'),...options.map(([k,n])=>el('option',{value:'book:'+k},n)));$('source').value=[...$('source').options].some(o=>o.value===previous)?previous:'';renderCompendium();}
 let activeEntry=null;
 function renderCompendium(){
  const counts=new Map();for(const r of data)if(!r.disabled)counts.set(r.category,(counts.get(r.category)||0)+1);
