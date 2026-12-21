@@ -44,8 +44,10 @@ export function creationState(c,data){
  // Each ASI level is an actual choice, not a free unlimited feat entry.
  const selectedFeats=[];
  for(const x of c.classes){
-  const e=byId.get(x.id);if(!e?.builder)continue;
-  const levels=uniq((e.builder.features||[]).filter(f=>/^(ability score improvement|epic boon)$/i.test(f.name)&&f.level<=x.level).map(f=>f.level));
+  const e=byId.get(x.id);if(!e)continue;
+  const standard=['Artificer','Barbarian','Bard','Cleric','Druid','Fighter','Monk','Paladin','Ranger','Rogue','Sorcerer','Warlock','Wizard','Magus','Kindred','Blood Hunter','Pugilist'];
+  const schedule=standard.includes(e.name)?[4,8,12,16,19,...(e.name==='Fighter'?[6,14]:e.name==='Rogue'?[10]:[])]:[];
+  const levels=uniq([...schedule,...(e.builder?.features||[]).filter(f=>/^(ability score improvement|epic boon)$/i.test(f.name)).map(f=>f.level)]).filter(l=>l<=x.level).sort((a,b)=>a-b);
   for(const l of levels){
    const epic=c.edition==='2024'&&l===19,key='advancement:'+e.id+':'+l;
    let options=[];
