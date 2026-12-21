@@ -1,3 +1,4 @@
+import {structuredDetails} from './metadata.mjs';
 import {coverage} from './coverage.mjs';
 import {importExternal} from './import.mjs';
 import {portraitUrl,portraitData,readPortrait,sheetsUrl} from './portrait.mjs';
@@ -39,7 +40,7 @@ function showEntry(r){
  activeEntry=r.id;for(const b of $('results').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.record===r.id);
  const details=displayDetails(r),availability=entryAvailability(r);
  let nodes=[el('div',{class:'entry-heading'},el('img',{src:'./assets/'+categoryArt[r.category]+'.svg',alt:''}),el('div',{},el('h3',{},r.name),el('p',{class:'muted'},displaySource(r.catalogSource||r.source)+' · '+displayEdition(r.edition)+(r.rulesSource?' · Rules: '+r.rulesSource:'')),availability?el('span',{class:'flag'},availability):null)),el('img',{class:'ornate-divider',src:'./assets/divider.svg',alt:''}),...(r.classes?.length?[el('p',{},'Classes: '+r.classes.join(', '))]:[]),...details.map(s=>el('p',{class:'rule-text'},s))];
- if(!details.length)nodes.push(el('p',{class:'muted'},'Rules text is not available for this entry.'));
+ const facts=structuredDetails(r);if(facts.length)nodes.splice(2,0,el('dl',{class:'record-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)])));if(r.builder?.features?.length)nodes.push(el('details',{class:'versions'},el('summary',{},'Feature progression'),...r.builder.features.map(f=>el('details',{},el('summary',{},(f.level?'Level '+f.level+' · ':'')+f.name),...(f.details||[]).map(t=>el('p',{},t))))));if(!details.length)nodes.push(el('p',{class:'muted'},'Rules text is not available for this entry.'));
  if(r.capturedVersions?.length||r.capturedItems?.length)nodes.push(el('details',{class:'versions'},el('summary',{},'Source versions'),...[...(r.capturedVersions||[]),...(r.capturedItems||[])].map(v=>el('p',{class:'muted'},displaySource(v.source)+' · '+displayEdition(v.edition)))));
  let actions=el('div',{class:'entry-actions'});if(r.recipe)actions.append(el('a',{href:'../'},'Open crafting handbook'));if(current&&selectable(r,current.edition)&&['spells','items','feats'].includes(r.category))actions.append(button('Add to '+current.name,()=>addRecord(r)));actions.append(button('Export entry template',()=>jsonDownload(r.name+'-entry.json',{schema:1,entries:[{...r,enrich:true,rights:'Specify your content rights here'}]})));actions.append(button('Disable this version',async()=>{await toggleConfig('disabledRecords',r.id,true);$('entry').replaceChildren(el('h3',{},'Record disabled'),el('p',{},'Restore it in Settings & backups.'));}));nodes.push(actions);$('entry').replaceChildren(...nodes);if(matchMedia('(max-width: 600px)').matches)$('entry').scrollIntoView({block:'start',behavior:'auto'});
 }

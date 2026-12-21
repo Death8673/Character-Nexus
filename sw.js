@@ -1,6 +1,6 @@
-const CACHE='character-nexus-standalone-11';
+const CACHE='character-nexus-standalone-12';
 const ART=["./assets/smithing.svg","./assets/catalogue.svg","./assets/stamina.svg","./assets/guides.svg","./assets/welcome.svg","./assets/alchemy.svg","./assets/make.svg","./assets/divider.svg"];
-const CORE=['./','./index.html','./style.css','./app.mjs','./import.mjs','./coverage.mjs','./rules.mjs','./portrait.mjs','./creation.mjs','./presentation.mjs','./storage.mjs','./export.mjs','./manifest.webmanifest','./icon.svg','./ATTRIBUTION.txt','./data/manifest.json'];
+const CORE=['./','./index.html','./style.css','./app.mjs','./import.mjs','./coverage.mjs','./metadata.mjs','./rules.mjs','./portrait.mjs','./creation.mjs','./presentation.mjs','./storage.mjs','./export.mjs','./manifest.webmanifest','./icon.svg','./ATTRIBUTION.txt','./data/manifest.json'];
 const sharedArt=new Set(ART.map(path=>new URL(path,self.location.href).href));
 self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(CORE);const manifest=await (await cache.match('./data/manifest.json')).json();await cache.addAll(manifest.files);await cache.addAll(ART);await self.skipWaiting();})()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const name of await caches.keys())if(name.startsWith('character-nexus-')&&name!==CACHE)await caches.delete(name);await self.clients.claim();})()));
