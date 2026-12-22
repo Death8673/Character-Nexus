@@ -9,6 +9,10 @@ export const WEAPON_PROPERTIES=['finesse','ranged','light','heavy','two-handed',
 export const ARMOR_CATEGORIES=['light','medium','heavy','shield'];
 export function itemDefaultEquipped(r){if(!r)return false;if(r.effects&&Object.keys(r.effects).length)return true;const t=String(r.itemType||r.equipmentCategory?.name||r.equipment_category?.name||r.type||'');return /^(weapon|armor|shield)$/i.test(t);}
 export function isItemEquipped(item,r){if(!item)return false;if(typeof item.equipped==='boolean')return item.equipped;return itemDefaultEquipped(r);}
+export function itemRequiresAttunement(r){if(!r)return false;if(r.attunement===true)return true;return /requires attunement/i.test(String(r.rarity||'')+' '+(r.details||[]).join(' '));}
+export function isItemAttuned(item,r){if(!item||!itemRequiresAttunement(r))return false;return item.attuned===true;}
+export function isItemEffectActive(item,r){return isItemEquipped(item,r)&&(!itemRequiresAttunement(r)||isItemAttuned(item,r));}
+export function activeEffectBlocks(ef,currentLevel=1){if(!ef||typeof ef!=='object')return [];const out=[];if(currentLevel>=Number(ef.minLevel||1))out.push(ef);if(Array.isArray(ef.tieredEffects))for(const t of ef.tieredEffects)if(t&&typeof t==='object'&&currentLevel>=Number(t.minLevel||1))out.push(t);return out;}
 function fmtDamage(dice,bonus,type){const d=String(dice||'').trim();if(!d)return '';const b=Number(bonus||0);const tail=type?' '+String(type).trim().toLowerCase():'';return b===0?d+tail:b>0?d+' + '+b+tail:d+' - '+Math.abs(b)+tail;}
 
 export const mod=n=>Math.floor((Number(n)-10)/2);
@@ -26,27 +30,46 @@ export function derived(c,data){
  const cls=c.classes.map(x=>classEntry(x,data));
  const race=byId.get(c.race),bg=byId.get(c.background);
  const subclassUnlock=(e)=>e?.builder?.subclassLevel??(c.edition==='2024'?3:({Cleric:1,Druid:2,Sorcerer:1,Warlock:1,Wizard:2}[e?.name]||3));
- const activeSubclasses=c.classes.map((x,i)=>{const sub=byId.get(x.subclass);return sub&&subclassMatches(sub,cls[i])&&Number(x.level)>=subclassUnlock(cls[i])?sub:null;}).filter(Boolean);
+ const activeSubclassEntries=c.classes.map((x,i)=>{const sub=byId.get(x.subclass);return sub&&subclassMatches(sub,cls[i])&&Number(x.level)>=subclassUnlock(cls[i])?{record:sub,level:Number(x.level)}:null;}).filter(Boolean);
  const guidedFeatRecords=c.guided?[...creation.originFeats.map(f=>data.find(r=>r.category==='feats'&&r.edition===c.edition&&r.name===f.name&&!r.disabled&&r.approval!=='denied')),...creation.selectedFeats.map(id=>byId.get(id))].filter(Boolean):[];
  const guidedFeatIds=new Set(guidedFeatRecords.map(r=>r.id));
  const extraFeatRecords=c.feats.filter(id=>!guidedFeatIds.has(id)).map(id=>byId.get(id)).filter(Boolean);
  const activeFeats=[...guidedFeatRecords,...extraFeatRecords];
- const charSources=[race,bg,...cls,...activeSubclasses,...activeFeats].filter(Boolean);
- const equippedItems=c.items.map(item=>({item,record:byId.get(item.id)})).filter(x=>x.record&&isItemEquipped(x.item,x.record));
- const allEffectSources=[...charSources,...equippedItems.map(x=>x.record)];
+ const charSourceEntries=[
+  ...(race?[{record:race,level:l}]:[]),
+  ...(bg?[{record:bg,level:l}]:[]),
+  ...cls.map((record,i)=>record?{record,level:Number(c.classes[i].level)}:null).filter(Boolean),
+  ...activeSubclassEntries,
+  ...activeFeats.map(record=>({record,level:l})),
+ ];
+ const activeItems=c.items.map(item=>({item,record:byId.get(item.id),level:l})).filter(x=>x.record&&isItemEffectActive(x.item,x.record));
+ const attunedCount=c.items.filter(item=>isItemAttuned(item,byId.get(item.id))).length;
+ const allEffectEntries=[...charSourceEntries,...activeItems];
+ const allEffectBlocks=allEffectEntries.flatMap(x=>activeEffectBlocks(x.record.effects,x.level).map(ef=>({ef,record:x.record,item:x.item||null})));
  const baseStats=effectiveStats(c,creation);
  const itemBonuses=Object.fromEntries(AB.map(a=>[a,0]));
  const abilityFloors=Object.fromEntries(AB.map(a=>[a,0]));
- for(const {record} of equippedItems)for(const [a,n] of Object.entries(record.effects?.abilityBonuses||{}))if(a in itemBonuses&&Number.isFinite(Number(n)))itemBonuses[a]+=Number(n);
- if(c.guided)for(const r of extraFeatRecords)for(const [a,n] of Object.entries(r.effects?.abilityBonuses||{}))if(a in itemBonuses&&Number.isFinite(Number(n)))itemBonuses[a]+=Number(n);
- for(const r of allEffectSources)for(const [a,n] of Object.entries(r.effects?.abilityFloors||{}))if(a in abilityFloors&&Number.isFinite(Number(n))&&Number(n)>abilityFloors[a])abilityFloors[a]=Number(n);
- const stats=Object.fromEntries(AB.map(a=>{const sum=baseStats[a]+itemBonuses[a];return [a,abilityFloors[a]>sum?abilityFloors[a]:sum];}));
+ for(const {record,level:srcLv} of activeItems)for(const ef of activeEffectBlocks(record.effects,srcLv))for(const [a,n] of Object.entries(ef.abilityBonuses||{}))if(a in itemBonuses&&Number.isFinite(Number(n)))itemBonuses[a]+=Number(n);
+ if(c.guided)for(const r of extraFeatRecords)for(const ef of activeEffectBlocks(r.effects,l))for(const [a,n] of Object.entries(ef.abilityBonuses||{}))if(a in itemBonuses&&Number.isFinite(Number(n)))itemBonuses[a]+=Number(n);
+ const rawStats=Object.fromEntries(AB.map(a=>[a,baseStats[a]+itemBonuses[a]]));
+ for(const {ef} of allEffectBlocks){
+  for(const [a,cfg] of Object.entries(ef.cappedAbilityBonuses||{})){
+   if(!(a in rawStats)||!cfg||typeof cfg!=='object')continue;
+   const bonus=Number(cfg.bonus||0),max=Number(cfg.max??20);
+   if(!Number.isFinite(bonus)||!Number.isFinite(max)||!bonus)continue;
+   if(bonus>0&&rawStats[a]<max)rawStats[a]=Math.min(max,rawStats[a]+bonus);
+   else if(bonus<0)rawStats[a]=Math.max(1,rawStats[a]+bonus);
+  }
+ }
+ for(const {ef} of allEffectBlocks)for(const [a,n] of Object.entries(ef.abilityFloors||{}))if(a in abilityFloors&&Number.isFinite(Number(n))&&Number(n)>abilityFloors[a])abilityFloors[a]=Number(n);
+ const stats=Object.fromEntries(AB.map(a=>[a,abilityFloors[a]>rawStats[a]?abilityFloors[a]:rawStats[a]]));
  const mods=Object.fromEntries(AB.map(a=>[a,mod(stats[a])]));
  const skillProficiencies=Object.fromEntries(Object.keys(SKILLS).map(k=>[k,Math.max(c.skills[k]||0,c.guided?creation.skills[k]||0:0)]));
- const extraEffectSources=c.guided?[...extraFeatRecords,...equippedItems.map(x=>x.record)]:allEffectSources;
- for(const r of extraEffectSources){
-  for(const k of r.effects?.skillProficiencies||[])if(k in skillProficiencies)skillProficiencies[k]=Math.max(skillProficiencies[k],1);
-  for(const k of r.effects?.skillExpertise||[])if(k in skillProficiencies)skillProficiencies[k]=2;
+ const extraEffectEntries=c.guided?[...extraFeatRecords.map(record=>({record,level:l})),...activeItems]:allEffectEntries;
+ const extraEffectBlocks=extraEffectEntries.flatMap(x=>activeEffectBlocks(x.record.effects,x.level));
+ for(const ef of extraEffectBlocks){
+  for(const k of ef.skillProficiencies||[])if(k in skillProficiencies)skillProficiencies[k]=Math.max(skillProficiencies[k],1);
+  for(const k of ef.skillExpertise||[])if(k in skillProficiencies)skillProficiencies[k]=2;
  }
  let hp=Number(c.hpBonus||0);c.classes.forEach((x,i)=>{let die=Number(cls[i]?.hitDie||0),n=Number(x.level);if(die&&n>0){const fixed=die/2+1;hp+=(i===0?Math.max(1,die+mods.con)+(n-1)*Math.max(1,fixed+mods.con):n*Math.max(1,fixed+mods.con));}});
  let full=0,half=0,artificer=0,third=0,pact=[0,0],pactPools=[],spellClasses=0,halfContribution=0,thirdContribution=0,ordinary=[];
@@ -70,21 +93,47 @@ export function derived(c,data){
  if(featNames.has('Tough'))hp+=2*l;
  if(featNames.has('Boon of Fortitude'))hp+=40;
  if(c.guided&&creation.features.some(f=>f.name==='Dwarven Toughness'))hp+=l;
- let hpPerLevel=0,speedBonus=0,initiativeBonus=0,saveBonus=0,totalAcBonus=0,darkvision=Number(race?.builder?.darkvision||0);
+ const wornArmors=[],wornShields=[];
+ for(const {record,level:srcLv} of activeItems){
+  for(const ef of activeEffectBlocks(record.effects,srcLv)){
+   const ar=ef.armor;if(!ar||!ARMOR_CATEGORIES.includes(ar.category))continue;
+   if(ar.category==='shield'){wornShields.push(Number(ar.baseAC??2)+Number(ar.acBonus||0));}
+   else{
+    const base=Number(ar.baseAC||10);
+    const maxDex=(ar.maxDex!==undefined&&ar.maxDex!==null&&ar.maxDex!=='')?Number(ar.maxDex):(ar.category==='heavy'?0:ar.category==='medium'?2:null);
+    const dexPart=maxDex===null?mods.dex:Math.min(mods.dex,maxDex);
+    wornArmors.push(base+dexPart+Number(ar.acBonus||0));
+   }
+  }
+ }
+ const wearingArmor=wornArmors.length>0,wearingShield=wornShields.length>0;
+ let hpPerLevel=0,speedBonus=0,initiativeBonus=0,saveBonus=0,totalAcBonus=0,attunementSlotsBonus=0,darkvision=Number(race?.builder?.darkvision||0);
  const resistancesSet=new Set(),immunitiesSet=new Set(),vulnerabilitiesSet=new Set(),conditionImmunitiesSet=new Set();
- for(const r of allEffectSources){
-  const ef=r.effects;if(!ef)continue;
+ for(const {ef,item} of allEffectBlocks){
   hpPerLevel+=Number(ef.hpPerLevel||0);
   speedBonus+=Number(ef.speedBonus||0);
   initiativeBonus+=Number(ef.initiativeBonus||0);
   saveBonus+=Number(ef.saveBonus||0);
-  totalAcBonus+=Number(ef.acBonus||0);
+  attunementSlotsBonus+=Number(ef.attunementSlotsBonus||0);
+  if(!(ef.requiresUnarmored&&wearingArmor)&&!(ef.requiresNoShield&&wearingShield))totalAcBonus+=Number(ef.acBonus||0);
   if(Number(ef.darkvision||0)>darkvision)darkvision=Number(ef.darkvision);
   for(const x of ef.resistances||[])if(x)resistancesSet.add(String(x).trim().toLowerCase());
   for(const x of ef.immunities||[])if(x)immunitiesSet.add(String(x).trim().toLowerCase());
   for(const x of ef.vulnerabilities||[])if(x)vulnerabilitiesSet.add(String(x).trim().toLowerCase());
   for(const x of ef.conditionImmunities||[])if(x)conditionImmunitiesSet.add(String(x).trim().toLowerCase());
+  if(item&&ef.resistanceChoice&&item.resistance){
+   const chosen=String(item.resistance).trim().toLowerCase();
+   const allowed=Array.isArray(ef.resistanceChoice.from)&&ef.resistanceChoice.from.length?ef.resistanceChoice.from.map(v=>String(v).toLowerCase()):DAMAGE_TYPES;
+   if(allowed.includes(chosen))resistancesSet.add(chosen);
+  }
  }
+ if(c.guided)for(const x of creation.resistances||[])if(x)resistancesSet.add(String(x).trim().toLowerCase());
+ const artClass=c.classes.find((x,i)=>String(cls[i]?.name||'').toLowerCase()==='artificer');
+ const artLv=artClass?Number(artClass.level):0;
+ let attunedMax=(artLv>=18?6:artLv>=14?5:artLv>=10?4:3)+attunementSlotsBonus;
+ const hasMysticConflux=[...featNames].some(n=>/mystic conflux/i.test(n))||(c.guided&&creation.features.some(f=>/mystic conflux/i.test(f.name)))||c.features.some(f=>/mystic conflux/i.test(f));
+ const mysticHasExplicitBonus=allEffectBlocks.some(({ef,record})=>/mystic conflux/i.test(record?.name||'')&&Number(ef.attunementSlotsBonus||0)!==0);
+ if(hasMysticConflux&&!mysticHasExplicitBonus)attunedMax+=1;
  hp+=hpPerLevel*l;
  const toggles=sanitizeActiveToggles(c.activeToggles);
  const activeToggleList=COMBAT_TOGGLES.filter(t=>toggles[t.id]);
@@ -102,7 +151,7 @@ export function derived(c,data){
  let unarmoredAC=10+mods.dex;
  if(c.guided){
   if(creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Barbarian'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.con);
-  if(creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Monk'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.wis);
+  if(!wearingShield&&creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Monk'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.wis);
   if(creation.features.some(f=>f.name==='Natural Armor')&&race?.name?.includes('Tortle'))unarmoredAC=17;
   if(creation.features.some(f=>f.name==='Genie’s Splendor'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.cha);
   if(creation.features.some(f=>['Armored Casing','Chameleon Carapace'].includes(f.name))||race?.name?.startsWith('Lizardfolk'))unarmoredAC=Math.max(unarmoredAC,13+mods.dex);
@@ -110,30 +159,19 @@ export function derived(c,data){
   if(race?.name==='Hedge')unarmoredAC=14+mods.dex;
   if(creation.features.some(f=>f.name==='Integrated Protection'))unarmoredAC++;
  }
- const wornArmors=[],wornShields=[];
- for(const {record} of equippedItems){
-  const ar=record.effects?.armor;if(!ar||!ARMOR_CATEGORIES.includes(ar.category))continue;
-  if(ar.category==='shield'){wornShields.push(Number(ar.baseAC??2)+Number(ar.acBonus||0));}
-  else{
-   const base=Number(ar.baseAC||10);
-   const maxDex=(ar.maxDex!==undefined&&ar.maxDex!==null&&ar.maxDex!=='')?Number(ar.maxDex):(ar.category==='heavy'?0:ar.category==='medium'?2:null);
-   const dexPart=maxDex===null?mods.dex:Math.min(mods.dex,maxDex);
-   wornArmors.push(base+dexPart+Number(ar.acBonus||0));
-  }
- }
- if(toggles.mageArmor&&!wornArmors.length)unarmoredAC=Math.max(unarmoredAC,13+mods.dex);
+ if(toggles.mageArmor&&!wearingArmor)unarmoredAC=Math.max(unarmoredAC,13+mods.dex);
  let combatAcBonus=0;
- if(hasStyle('defense')&&wornArmors.length>0)combatAcBonus+=1;
+ if(hasStyle('defense')&&wearingArmor)combatAcBonus+=1;
  if(toggles.shieldSpell)combatAcBonus+=5;
  if(toggles.bladesong)combatAcBonus+=Math.max(1,mods.int);
  if(toggles.haste)combatAcBonus+=2;
- const computedAC=(wornArmors.length?Math.max(...wornArmors):unarmoredAC)+(wornShields.length?Math.max(...wornShields):0)+totalAcBonus+combatAcBonus;
+ const computedAC=(wearingArmor?Math.max(...wornArmors):unarmoredAC)+(wearingShield?Math.max(...wornShields):0)+totalAcBonus+combatAcBonus;
  let initiative=mods.dex+(featNames.has('Alert')?(c.edition==='2024'?pb:5):0)+initiativeBonus;
  if(c.guided&&creation.features.some(f=>f.name==='Dread Ambusher'))initiative+=mods.wis;
  if(c.guided&&creation.features.some(f=>f.name==='Rakish Audacity'))initiative+=mods.cha;
  if(c.guided&&creation.features.some(f=>['Temporal Awareness','Tactical Wit'].includes(f.name)))initiative+=mods.int;
  const extraSaveProfs=[];
- for(const r of extraEffectSources)for(const a of r.effects?.saveProficiencies||[])if(AB.includes(a))extraSaveProfs.push(a);
+ for(const ef of extraEffectBlocks)for(const a of ef.saveProficiencies||[])if(AB.includes(a))extraSaveProfs.push(a);
  let saves=c.saveOverrides??[...new Set([...(cls[0]?.saves??[]),...(c.guided?creation.saveGrants:[]),...extraSaveProfs])];
  const key=s=>String(s).toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9]/g,'');
  const grantedSpells=[],unresolvedGrantedSpells=[];
@@ -142,8 +180,9 @@ export function derived(c,data){
  const spellbook=[...c.spells.filter(s=>!grantedSpells.some(x=>key(s.name)===key(x.name))).map(s=>({...s,prepared:s.prepared||!!budget?.fixed||s.level===0})),...grantedSpells];
  let casting=c.castingAbility||cls.find(x=>x?.casting)?.casting||(pactPools.some(p=>p.source==='Profane Soul')?'int':'');
  const weaponAttacks=[];
- for(const {record} of equippedItems){
-  const w=record.effects?.weapon;if(!w||!String(w.damage||'').trim())continue;
+ for(const {record,level:srcLv} of activeItems){
+  for(const ef of activeEffectBlocks(record.effects,srcLv)){
+  const w=ef.weapon;if(!w||!String(w.damage||'').trim())continue;
   const props=Array.isArray(w.properties)?w.properties:[];
   let ability='str';
   if(w.ability==='str'||w.ability==='dex')ability=w.ability;
@@ -166,6 +205,7 @@ export function derived(c,data){
    versatile:String(w.versatileDamage||'').trim()?fmtDamage(w.versatileDamage,versatileBonus,w.damageType):'',
    properties:props,bonuses,
   });
+  }
  }
  const hitDice=computeHitDice(c,cls);
  const classResources=computeClassResources(c,cls,mods);
@@ -178,7 +218,7 @@ export function derived(c,data){
   saves:Object.fromEntries(AB.map(a=>[a,mods[a]+(saves.includes(a)?pb:0)+saveBonus])),
   saveProficiencies:saves,saveBonus,weaponAttacks,darkvision,abilityFloors,itemBonuses,
   resistances:[...resistancesSet],immunities:[...immunitiesSet],vulnerabilities:[...vulnerabilitiesSet],conditionImmunities:[...conditionImmunitiesSet],
-  hitDice,classResources,usedSlots,activeToggles:toggles,activeToggleList,combatNotes,fightingStyles,wearingArmor:wornArmors.length>0,cantripTier:cTier,scaledCantrips};
+  hitDice,classResources,usedSlots,activeToggles:toggles,activeToggleList,combatNotes,fightingStyles,wearingArmor,wearingShield,attunedCount,attunedMax,cantripTier:cTier,scaledCantrips};
 }
 export function validate(c,data){
  const errors=[],warnings=[];const l=level(c),creation=creationState(c,data),stats=effectiveStats(c,creation);
@@ -213,6 +253,7 @@ export function validate(c,data){
  const d=derived(c,data);errors.push(...spellBudgetErrors(d.spellBudget));if(c.guided&&!c.manualSpellAccess&&c.classes.length>1&&c.spells.length)warnings.push('Verify multiclass spells known/prepared separately for each class.');if(d.spellBudget?.arcanum)for(let l=6;l<=9;l++)if(c.spells.filter(s=>s.level===l).length>1)errors.push('Only one Mystic Arcanum at spell level '+l+'.');for(const name of d.unresolvedGrantedSpells)warnings.push('Granted spell needs catalogue record or approval: '+name);if(d.pactPools.length>1)warnings.push('Warlock / Profane Soul multiclass: verify combined pact progression manually; individual class progressions shown separately.');
  if(d.pactPools.length)warnings.push('Pact slots are separate; Avrae import needs manual pact counters or slot overrides.');
  if(c.classes.length>1&&new Set(c.classes.map(x=>classEntry(x,data)?.casting).filter(Boolean)).size>1)warnings.push('Avrae Google Sheets exports one default casting ability; verify individual spell overrides.');
+ if(d.attunedCount>d.attunedMax)errors.push('Too many attuned items ('+d.attunedCount+' / '+d.attunedMax+').');
  if(c.attacks.length>27)errors.push('Avrae export supports at most 27 attacks.');
  return {errors,warnings:[...new Set(warnings)]};
 }
@@ -226,6 +267,7 @@ export function normalizeCharacter(raw){if(!raw||raw.schema!==1||!['2014','2024'
  for(const k of ['spells','items','attacks','feats','features'])if(!Array.isArray(c[k]))throw Error('Invalid '+k);
  if(!c.skills||Object.values(c.skills).some(v=>![0,1,2].includes(v)))throw Error('Invalid skills.');
  if(c.spells.some(x=>!x||typeof x.id!=='string'||typeof x.name!=='string'||!Number.isInteger(x.level)||x.level<0||x.level>9)||c.items.some(x=>!x||typeof x.id!=='string'||typeof x.name!=='string'||!Number.isInteger(x.qty)||x.qty<1)||c.attacks.some(x=>!x||typeof x.name!=='string'||typeof x.damage!=='string'||!Number.isInteger(x.bonus))||c.feats.some(x=>typeof x!=='string')||c.features.some(x=>typeof x!=='string'))throw Error('Invalid character selections.');
+ c.items=c.items.map(x=>({...x,...(x.attuned!==undefined?{attuned:Boolean(x.attuned)}:{}),...(x.resistance!==undefined?{resistance:String(x.resistance).trim().toLowerCase()}:{})}));
  return c;
 }
 export function normalizePack(raw){if(raw?.schema!==1||!Array.isArray(raw.entries)||raw.entries.length>20000)throw Error('Expected Nexus pack schema 1.');
@@ -234,7 +276,11 @@ export function normalizePack(raw){if(raw?.schema!==1||!Array.isArray(raw.entrie
  if(e.details&&!Array.isArray(e.details))throw Error('Details must be an array.');
  if(e.category==='classes'&&(![6,8,10,12].includes(e.hitDie)||!Array.isArray(e.saves)||e.saves.some(a=>!AB.includes(a))))throw Error('Class requires hit die and saves.');
  if(e.category==='spells'&&(!Number.isInteger(e.level)||e.level<0||e.level>9))throw Error('Spell level must be 0–9.');
- if(e.effects!==undefined&&(!e.effects||typeof e.effects!=='object'||Array.isArray(e.effects)))throw Error('Effects must be an object.');
+ if(e.effects!==undefined){
+  if(!e.effects||typeof e.effects!=='object'||Array.isArray(e.effects))throw Error('Effects must be an object.');
+  if(e.effects.attunementSlotsBonus!==undefined&&(!Number.isInteger(e.effects.attunementSlotsBonus)||e.effects.attunementSlotsBonus<-3||e.effects.attunementSlotsBonus>10))throw Error('attunementSlotsBonus must be an integer from -3 to 10.');
+  if(e.effects.minLevel!==undefined&&(!Number.isInteger(e.effects.minLevel)||e.effects.minLevel<1||e.effects.minLevel>20))throw Error('minLevel must be an integer from 1 to 20.');
+ }
  return {...e,approval:'unverified',local:true};});
 }
 

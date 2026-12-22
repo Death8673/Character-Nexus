@@ -8,7 +8,7 @@ import {importExternal} from './import.mjs';
 import {portraitUrl,portraitData,readPortrait,sheetsUrl} from './portrait.mjs';
 import {creationState,setCreationChoice,featEligible,spellEligible,subclassMatches} from './creation.mjs';
 import {categoryArt,categoryNames,displaySource,displayDetails,displayEdition,entryAvailability} from './presentation.mjs';
-import {AB,SKILLS,DAMAGE_TYPES,WEAPON_PROPERTIES,ARMOR_CATEGORIES,itemDefaultEquipped,isItemEquipped,newCharacter,mergeCatalogue,selectable,sourceKey,isEnabled,derived,validate,normalizeCharacter,normalizePack,classEntry} from './rules.mjs';
+import {AB,SKILLS,DAMAGE_TYPES,WEAPON_PROPERTIES,ARMOR_CATEGORIES,itemDefaultEquipped,isItemEquipped,itemRequiresAttunement,isItemAttuned,newCharacter,mergeCatalogue,selectable,sourceKey,isEnabled,derived,validate,normalizeCharacter,normalizePack,classEntry} from './rules.mjs';
 import {list,save,remove} from './storage.mjs';
 import {CUSTOM_PACK_ID,CATEGORIES,FEAT_TYPES,SPELL_SCHOOLS,ITEM_TYPES,RARITIES,CASTER_TYPES,ASI_CHOICE_PRESETS,WEAPON_ABILITIES,combineCatalogue,customPackOf,customEntryFor,upsertCustom,removeCustom,exportCustomPack,buildCustomEntry,formFromRecord,isCustomId} from './custom-content.mjs';
 import {exportXlsx} from './export.mjs';
@@ -66,7 +66,7 @@ function renderVault(){ $('char-list').replaceChildren(...chars.map(c=>button(el
  let head=el('div',{class:'sheet-head'},portraitThumb(c,true),el('span',{class:'flag'},c.edition+' rules'),label('Character name',input(c.name,x=>update(c=>c.name=x))),button('Backup JSON',()=>jsonDownload(c.name+'.nexus.json',c)),button('Delete',async()=>{if(confirm('Delete this local character? This cannot be undone without a backup.')){await remove('characters',c.id);chars=chars.filter(x=>x.id!==c.id);current=chars[0]||null;renderVault();}},{class:'danger'}));
  const metrics=el('div',{class:'metrics'},[['Level',d.level],['Proficiency',sign(d.pb)],['HP',(c.currentHP??d.hp)+'/'+d.hp],['AC',d.ac],['Initiative',sign(d.initiative)],['Speed',d.speed+' ft.']].map(([n,x])=>el('div',{class:'metric'},el('small',{},n),el('b',{},x))));
  let nav=el('nav',{class:'sheet-tabs'},tabs.map(t=>button(t,()=>{tab=t;renderVault();},{'aria-pressed':t===tab})));
- const content=tab==='Build'?buildWizard(c,d):tab==='Overview'?overview(c,d):tab==='Creation'?creationPanel(c,d):tab==='Skills'?skills(c,d):tab==='Spells'?spells(c,d):tab==='Inventory'?inventory(c):tab==='Actions'?actions(c,d):tab==='Features'?features(c):tab==='Portrait'?portraitPanel(c):exportPanel(c,v,d);
+ const content=tab==='Build'?buildWizard(c,d):tab==='Overview'?overview(c,d):tab==='Creation'?creationPanel(c,d):tab==='Skills'?skills(c,d):tab==='Spells'?spells(c,d):tab==='Inventory'?inventory(c,d):tab==='Actions'?actions(c,d):tab==='Features'?features(c):tab==='Portrait'?portraitPanel(c):exportPanel(c,v,d);
  const idx=tabs.indexOf(tab);const navigate=t=>{tab=t;renderVault();$('sheet').querySelector('.sheet-tabs')?.scrollIntoView({block:'start',behavior:'smooth'});};const bottom=tab==='Build'?null:el('div',{class:'sheet-bottom-nav'},button(idx>0?'Back · '+tabs[idx-1]:'Back',()=>navigate(tabs[idx-1]),{disabled:idx<=0}),button(idx<tabs.length-1?'Next · '+tabs[idx+1]:'Next',()=>navigate(tabs[idx+1]),{disabled:idx>=tabs.length-1}));$('sheet').replaceChildren(head,metrics,nav,content,...(bottom?[bottom]:[]));
 }
 const panel=(heading,...kids)=>el('div',{class:'panel'},el('h3',{},heading),...kids);
@@ -114,7 +114,26 @@ function spells(c,d){
   )
  );
 }
-function inventory(c){return panel('Equipment & gold',starterPanel(c),label('Gold (gp)',input(c.gold,x=>update(c=>c.gold=Math.max(0,Math.trunc(x))),'number',{min:0})),inventoryChecklist(c),...c.items.map((x,i)=>{const rec=data.find(r=>r.id===x.id);const eq=isItemEquipped(x,rec);return el('div',{class:'item-line'},el('span',{class:'grow'},x.name),el('label',{class:'custom-check equip-toggle'},el('input',{type:'checkbox',checked:eq,'aria-label':'Equip '+x.name,onchange:e=>update(c=>{c.items[i].equipped=e.target.checked;})}),'Equipped'),input(x.qty,z=>update(c=>c.items[i].qty=Math.max(1,Math.trunc(z))),'number',{min:1,'aria-label':x.name+' quantity'}),button('Remove',()=>update(c=>c.items.splice(i,1))));}),el('p',{class:'muted'},'Equipped weapons, armor, shields, and items with mechanical effects update AC, attacks, stats, saves, and defenses automatically.'));}
+function inventory(c,d){
+ const attBar=el('div',{class:'attunement-bar'+(d.attunedCount>d.attunedMax?' is-over':'')},el('strong',{},'Attuned: '+d.attunedCount+' / '+d.attunedMax),d.attunedCount>d.attunedMax?el('span',{class:'flag'},'Exceeds attunement limit'):el('span',{class:'muted'},'Items requiring attunement only apply mechanical effects when both Equipped and Attuned.'));
+ return panel('Equipment & gold',starterPanel(c),attBar,label('Gold (gp)',input(c.gold,x=>update(c=>c.gold=Math.max(0,Math.trunc(x))),'number',{min:0})),inventoryChecklist(c),...c.items.map((x,i)=>{
+  const rec=data.find(r=>r.id===x.id);
+  const eq=isItemEquipped(x,rec);
+  const reqAtt=itemRequiresAttunement(rec);
+  const att=isItemAttuned(x,rec);
+  const resChoice=rec?.effects?.resistanceChoice;
+  const resList=resChoice?(Array.isArray(resChoice.from)&&resChoice.from.length?resChoice.from:DAMAGE_TYPES):null;
+  const resPicker=resList?(()=>{const s=select([['','Resistance…'],...resList.map(t=>[t,title(t)])],x.resistance||'',v=>update(c=>{c.items[i].resistance=v;}));s.className='item-res-select';s.setAttribute('aria-label','Resistance type for '+x.name);return s;})():null;
+  return el('div',{class:'item-line'},
+   el('span',{class:'grow'},x.name,reqAtt&&eq&&!att?el('small',{class:'attune-hint'},' (attune to activate)'):null),
+   resPicker,
+   el('label',{class:'custom-check equip-toggle'},el('input',{type:'checkbox',checked:eq,'aria-label':'Equip '+x.name,onchange:e=>update(c=>{c.items[i].equipped=e.target.checked;})}),'Equipped'),
+   reqAtt?el('label',{class:'custom-check equip-toggle'},el('input',{type:'checkbox',checked:att,'aria-label':'Attune '+x.name,onchange:e=>update(c=>{c.items[i].attuned=e.target.checked;})}),'Attuned'):null,
+   input(x.qty,z=>update(c=>c.items[i].qty=Math.max(1,Math.trunc(z))),'number',{min:1,'aria-label':x.name+' quantity'}),
+   button('Remove',()=>update(c=>c.items.splice(i,1)))
+  );
+ }),el('p',{class:'muted'},'Equipped weapons, armor, shields, and items with mechanical effects update AC, attacks, stats, saves, and defenses automatically.'));
+}
 function actions(c,d){
  return el('div',{},
   restAndResourcesPanel(c,d),
@@ -251,8 +270,15 @@ function openCustomEditor({mode='new',record=null,stored=null,category:cat=categ
  const hasEffects=!!(ef&&Object.keys(ef).length);
  const numIn=(name,val,attrs={})=>el('input',{type:'number',name,value:val??'',...attrs});
  const abBonusInputs=Object.fromEntries(AB.map(a=>[a,numIn('ef_ab_'+a,ef.abilityBonuses?.[a]??'',{min:'-10',max:'10',placeholder:'0'})]));
- const asiPreset=select(ASI_CHOICE_PRESETS,ef.asiChoices||'',()=>{});asiPreset.name='ef_asiChoices';
+ const asiPresetVal=typeof ef.asiChoices==='string'?ef.asiChoices:(ef.asiChoices?.preset||'');
+ const asiAbilitiesVal=Array.isArray(ef.asiChoices?.abilities)?ef.asiChoices.abilities:[];
+ const asiPreset=select(ASI_CHOICE_PRESETS,asiPresetVal,()=>{});asiPreset.name='ef_asiChoices';
  const asiWrap=field('ASI choice preset (guided builder)',asiPreset);
+ const efAsiAbilities=checks('ef_asiAb',AB.map(a=>[a,AB_NAMES[a]]),asiAbilitiesVal);
+ const capEntry=Object.entries(ef.cappedAbilityBonuses||{})[0]||['',{bonus:'',max:''}];
+ const capAbility=select([['','None'],...AB.map(a=>[a,AB_NAMES[a]])],capEntry[0]||'',()=>{});capAbility.name='ef_capAbility';
+ const capBonus=numIn('ef_capBonus',capEntry[1]?.bonus??'',{min:'-10',max:'10',placeholder:'e.g. 2'});
+ const capMax=numIn('ef_capMax',capEntry[1]?.max??'',{min:'1',max:'30',placeholder:'e.g. 20'});
  const floorEntry=Object.entries(ef.abilityFloors||{})[0]||['',''];
  const floorAbility=select([['','None'],...AB.map(a=>[a,AB_NAMES[a]])],floorEntry[0]||'',()=>{});floorAbility.name='ef_floorAbility';
  const floorScore=numIn('ef_floorScore',floorEntry[1]||'',{min:'1',max:'30',placeholder:'e.g. 19'});
@@ -264,10 +290,14 @@ function openCustomEditor({mode='new',record=null,stored=null,category:cat=categ
  const efSaveProf=checks('ef_saveProf',AB.map(a=>[a,AB_NAMES[a]]),ef.saveProficiencies||[]);
  const efSaveBonus=numIn('ef_saveBonus',ef.saveBonus??'',{min:'-10',max:'10',placeholder:'0'});
  const efAcBonus=numIn('ef_acBonus',ef.acBonus??'',{min:'-10',max:'20',placeholder:'0'});
+ const efReqUnarmored=el('input',{type:'checkbox',name:'ef_reqUnarmored',checked:!!ef.requiresUnarmored});
+ const efReqNoShield=el('input',{type:'checkbox',name:'ef_reqNoShield',checked:!!ef.requiresNoShield});
  const efInitBonus=numIn('ef_initBonus',ef.initiativeBonus??'',{min:'-10',max:'20',placeholder:'0'});
  const efSpeedBonus=numIn('ef_speedBonus',ef.speedBonus??'',{min:'-30',max:'120',step:'5',placeholder:'0'});
  const efHpPerLevel=numIn('ef_hpPerLevel',ef.hpPerLevel??'',{min:'-10',max:'20',placeholder:'0'});
  const efDarkvision=numIn('ef_darkvision',ef.darkvision??'',{min:'0',max:'300',step:'5',placeholder:'e.g. 60'});
+ const efAttuneBonus=numIn('ef_attuneBonus',ef.attunementSlotsBonus??'',{min:'-3',max:'10',placeholder:'0'});
+ const efMinLevel=numIn('ef_minLevel',ef.minLevel??'',{min:'1',max:'20',placeholder:'1'});
  // Weapon automation
  const efW=ef.weapon||{};
  const efWeaponDmg=txt('ef_w_damage',efW.damage,'e.g. 1d8');
@@ -291,17 +321,22 @@ function openCustomEditor({mode='new',record=null,stored=null,category:cat=categ
  const efImm=checks('ef_imm',dmgOpts,ef.immunities||[]);
  const efVul=checks('ef_vul',dmgOpts,ef.vulnerabilities||[]);
  const efCondImm=txt('ef_condImm',(ef.conditionImmunities||[]).join(', '),'e.g. charmed, poisoned');
+ const efResChoiceCount=numIn('ef_resChoiceCount',ef.resistanceChoice?.count??'',{min:'0',max:'5',placeholder:'0'});
+ const efResChoiceFrom=checks('ef_resChoiceFrom',dmgOpts,ef.resistanceChoice?.from||[]);
  const effectsDetails=el('details',{class:'custom-effects',...(hasEffects?{open:''}:{})},
   el('summary',{},'Mechanical automation (optional)'),
   el('div',{class:'custom-effects-body'},
    el('fieldset',{class:'custom-sub'},el('legend',{},'ASIs & ability scores'),
     el('div',{class:'custom-ab-grid'},...AB.map(a=>field(AB_NAMES[a]+' bonus',abBonusInputs[a]))),
-    el('div',{class:'custom-grid'},asiWrap,field('Ability floor (stat)',floorAbility),field('Ability floor (minimum score)',floorScore))
+    el('div',{class:'custom-grid'},asiWrap,field('Ability floor (stat)',floorAbility),field('Ability floor (minimum score)',floorScore)),
+    field('Allowed ASI abilities (optional — leave blank for all 6)',efAsiAbilities),
+    el('div',{class:'custom-grid'},field('Capped ability bonus (stat)',capAbility),field('Capped bonus (+N)',capBonus),field('Max score cap',capMax))
    ),
    weaponSub,
    armorSub,
    el('fieldset',{class:'custom-sub'},el('legend',{},'Skills, saves & combat bonuses'),
-    el('div',{class:'custom-grid'},field('All saves bonus',efSaveBonus),field('Flat AC bonus',efAcBonus),field('Initiative bonus',efInitBonus),field('Speed bonus (ft.)',efSpeedBonus),field('HP per level',efHpPerLevel),field('Darkvision (ft.)',efDarkvision)),
+    el('div',{class:'custom-grid'},field('All saves bonus',efSaveBonus),field('Flat AC bonus',efAcBonus),field('Initiative bonus',efInitBonus),field('Speed bonus (ft.)',efSpeedBonus),field('HP per level',efHpPerLevel),field('Darkvision (ft.)',efDarkvision),field('Attunement slots bonus',efAttuneBonus),field('Unlocks at level (optional)',efMinLevel)),
+    el('div',{class:'row'},el('label',{class:'custom-check'},efReqUnarmored,'Only while unarmored'),el('label',{class:'custom-check'},efReqNoShield,'Only without a shield')),
     field('Saving throw proficiencies',efSaveProf),
     field('Skill proficiencies',efSkillProf),
     field('Skill expertise',efSkillExp),
@@ -311,7 +346,8 @@ function openCustomEditor({mode='new',record=null,stored=null,category:cat=categ
     field('Damage resistances',efRes),
     field('Damage immunities',efImm),
     field('Damage vulnerabilities',efVul),
-    field('Condition immunities (comma-separated)',efCondImm)
+    field('Condition immunities (comma-separated)',efCondImm),
+    el('details',{class:'custom-sub-more'},el('summary',{},'Choice-based resistance (optional)'),el('div',{class:'custom-grid'},field('Choose N resistances',efResChoiceCount)),field('Allowed damage types (leave blank for any)',efResChoiceFrom))
    )
   )
  );
@@ -353,23 +389,29 @@ function openCustomEditor({mode='new',record=null,stored=null,category:cat=categ
     effects:{
      abilityBonuses:Object.fromEntries(AB.map(a=>[a,abBonusInputs[a].value])),
      abilityFloors:floorAbility.value&&floorScore.value?{[floorAbility.value]:floorScore.value}:{},
-     asiChoices:categorySel.value==='items'?'':asiPreset.value,
+     cappedAbilityBonuses:capAbility.value&&capBonus.value!==''?{[capAbility.value]:{bonus:capBonus.value,max:capMax.value||20}}:{},
+     asiChoices:categorySel.value==='items'?'':(asiPreset.value?(checked('ef_asiAb').length?{preset:asiPreset.value,abilities:checked('ef_asiAb')}:asiPreset.value):''),
      skillProficiencies:checked('ef_skillProf'),
      skillExpertise:checked('ef_skillExp'),
      skillChoices:efSkillChoiceCount.value?{count:efSkillChoiceCount.value,from:checked('ef_skillChoiceFrom')}:null,
      saveProficiencies:checked('ef_saveProf'),
      saveBonus:efSaveBonus.value,
      acBonus:efAcBonus.value,
+     requiresUnarmored:efReqUnarmored.checked,
+     requiresNoShield:efReqNoShield.checked,
      initiativeBonus:efInitBonus.value,
      speedBonus:efSpeedBonus.value,
      hpPerLevel:efHpPerLevel.value,
      darkvision:efDarkvision.value,
+     attunementSlotsBonus:efAttuneBonus.value,
+     minLevel:efMinLevel.value,
      weapon:categorySel.value==='items'&&efWeaponDmg.value.trim()?{damage:efWeaponDmg.value,damageType:efWeaponType.value,ability:efWeaponAb.value,magicBonus:efWeaponMagic.value,versatileDamage:efWeaponVers.value,proficient:efWeaponProf.checked,properties:checked('ef_w_props')}:null,
      armor:categorySel.value==='items'&&efArmorCat.value?{category:efArmorCat.value,baseAC:efArmorBase.value,maxDex:efArmorMaxDex.value,acBonus:efArmorMagic.value}:null,
      resistances:checked('ef_res'),
      immunities:checked('ef_imm'),
      vulnerabilities:checked('ef_vul'),
      conditionImmunities:efCondImm.value,
+     resistanceChoice:efResChoiceCount.value?{count:efResChoiceCount.value,from:checked('ef_resChoiceFrom')}:null,
     }};
   const pack=customPackOf(packs);
   const takenIds=new Set([...data.map(x=>x.id),...packs.flatMap(p=>p.entries.map(x=>x.id))]);
@@ -499,7 +541,8 @@ function equippedWeaponAttacksPanel(d){
 function entryEffectsSummary(ef){
  const rows=[];
  if(ef.abilityBonuses)rows.push(['Ability bonuses',Object.entries(ef.abilityBonuses).map(([a,n])=>a.toUpperCase()+' '+sign(n)).join(', ')]);
- if(ef.asiChoices)rows.push(['ASI choice',ASI_CHOICE_PRESETS.find(([v])=>v===ef.asiChoices)?.[1]||ef.asiChoices]);
+ if(ef.asiChoices){const p=typeof ef.asiChoices==='string'?ef.asiChoices:ef.asiChoices.preset;const ab=Array.isArray(ef.asiChoices?.abilities)&&ef.asiChoices.abilities.length?' ('+ef.asiChoices.abilities.map(a=>a.toUpperCase()).join('/')+')':'';rows.push(['ASI choice',(ASI_CHOICE_PRESETS.find(([v])=>v===p)?.[1]||p)+ab]);}
+ if(ef.cappedAbilityBonuses)rows.push(['Capped ability bonuses',Object.entries(ef.cappedAbilityBonuses).map(([a,cfg])=>a.toUpperCase()+' '+sign(cfg.bonus)+' (max '+(cfg.max??20)+')').join(', ')]);
  if(ef.abilityFloors)rows.push(['Ability floors',Object.entries(ef.abilityFloors).map(([a,n])=>a.toUpperCase()+' '+n).join(', ')]);
  if(ef.skillProficiencies?.length)rows.push(['Skill proficiencies',ef.skillProficiencies.map(title).join(', ')]);
  if(ef.skillExpertise?.length)rows.push(['Skill expertise',ef.skillExpertise.map(title).join(', ')]);
@@ -508,7 +551,7 @@ function entryEffectsSummary(ef){
  if(ef.saveBonus)rows.push(['Save bonus',sign(ef.saveBonus)+' to all saves']);
  if(ef.weapon?.damage)rows.push(['Weapon automation',ef.weapon.damage+(ef.weapon.damageType?' '+ef.weapon.damageType:'')+(ef.weapon.magicBonus?' ('+sign(ef.weapon.magicBonus)+')':'')+(ef.weapon.properties?.length?' · '+ef.weapon.properties.join(', '):'')]);
  if(ef.armor?.category)rows.push(['Armor automation',title(ef.armor.category)+' · Base AC '+(ef.armor.baseAC??2)+(ef.armor.acBonus?' '+sign(ef.armor.acBonus):'')]);
- if(ef.acBonus)rows.push(['AC bonus',sign(ef.acBonus)]);
+ if(ef.acBonus){const conds=[ef.requiresUnarmored?'unarmored only':'',ef.requiresNoShield?'no shield':''].filter(Boolean);rows.push(['AC bonus',sign(ef.acBonus)+(conds.length?' ('+conds.join(', ')+')':'')]);}
  if(ef.speedBonus)rows.push(['Speed bonus',sign(ef.speedBonus)+' ft.']);
  if(ef.hpPerLevel)rows.push(['HP per level',sign(ef.hpPerLevel)+'/level']);
  if(ef.initiativeBonus)rows.push(['Initiative bonus',sign(ef.initiativeBonus)]);
@@ -517,6 +560,9 @@ function entryEffectsSummary(ef){
  if(ef.immunities?.length)rows.push(['Immunities',ef.immunities.map(title).join(', ')]);
  if(ef.vulnerabilities?.length)rows.push(['Vulnerabilities',ef.vulnerabilities.map(title).join(', ')]);
  if(ef.conditionImmunities?.length)rows.push(['Condition immunities',ef.conditionImmunities.map(title).join(', ')]);
+ if(ef.resistanceChoice?.count)rows.push(['Resistance choice','Choose '+ef.resistanceChoice.count+(ef.resistanceChoice.from?.length?' from '+ef.resistanceChoice.from.map(title).join(', '):' (any)')]);
+ if(ef.attunementSlotsBonus)rows.push(['Attunement slots',sign(ef.attunementSlotsBonus)]);
+ if(ef.minLevel&&ef.minLevel>1)rows.push(['Unlocks at level','Level '+ef.minLevel]);
  if(!rows.length)return null;
  return el('section',{class:'catalogue-features'},el('h3',{},'Mechanical automation'),el('dl',{class:'record-facts'},...rows.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)])));
 }
