@@ -1,3 +1,4 @@
+import {spellBudget,spellBudgetErrors} from './spell-rules.mjs';
 import {portraitUrl,portraitData} from './portrait.mjs';
 import {creationState,effectiveStats,featEligible,subclassMatches,spellEligible} from './creation.mjs';
 export const AB=['str','dex','con','int','wis','cha'];
@@ -49,10 +50,11 @@ export function derived(c,data){
  const key=s=>String(s).toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9]/g,'');
  const grantedSpells=[],unresolvedGrantedSpells=[];
  if(c.guided)for(const name of creation.grantedSpellNames){const r=data.find(e=>e.category==='spells'&&selectable(e,c.edition)&&key(e.name)===key(name));if(r)grantedSpells.push({id:r.id,name:r.name,level:r.level,prepared:true,granted:true});else unresolvedGrantedSpells.push(name);}
- const spellbook=[...c.spells,...grantedSpells.filter(s=>!c.spells.some(x=>key(s.name)===key(x.name)))];
+ const budget=spellBudget(c,data,creation);
+ const spellbook=[...c.spells.filter(s=>!grantedSpells.some(x=>key(s.name)===key(x.name))).map(s=>({...s,prepared:s.prepared||!!budget?.fixed||s.level===0})),...grantedSpells];
 
  let casting=c.castingAbility||cls.find(x=>x?.casting)?.casting||'';
- return {level:l,pb,mods,stats,creation,skillProficiencies,hp:Math.max(1,hp),ac:c.acOverride??unarmoredAC,speed,initiative,slots,pact,grantedSpells,unresolvedGrantedSpells,spellbook,casting,spellDC:casting?8+pb+mods[casting]:0,spellAttack:casting?pb+mods[casting]:0,
+ return {level:l,pb,mods,stats,creation,skillProficiencies,hp:Math.max(1,hp),ac:c.acOverride??unarmoredAC,speed,initiative,slots,pact,grantedSpells,unresolvedGrantedSpells,spellbook,spellBudget:budget,casting,spellDC:casting?8+pb+mods[casting]:0,spellAttack:casting?pb+mods[casting]:0,
  skillMods:Object.fromEntries(Object.entries(SKILLS).map(([k,a])=>[k,mods[a]+pb*skillProficiencies[k]])),saves:Object.fromEntries(AB.map(a=>[a,mods[a]+(saves.includes(a)?pb:0)])),saveProficiencies:saves};
 }
 export function validate(c,data){
@@ -85,7 +87,7 @@ export function validate(c,data){
  if(!e)warnings.push('Unresolved option: '+id);
  else if(!selectable(e,c.edition))errors.push('Not permitted by content settings or selected edition: '+e.name);
  }
- const d=derived(c,data);for(const name of d.unresolvedGrantedSpells)warnings.push('Granted spell needs catalogue record or approval: '+name);if(c.classes.some(x=>classEntry(x,data)?.name==='Blood Hunter'&&data.find(y=>y.id===x.subclass)?.name.includes('Profane Soul')))warnings.push('Profane Soul pact spells need manual slot overrides.');
+ const d=derived(c,data);errors.push(...spellBudgetErrors(d.spellBudget));if(c.guided&&!c.manualSpellAccess&&c.classes.length>1&&c.spells.length)warnings.push('Verify multiclass spells known/prepared separately for each class.');if(d.spellBudget?.arcanum)for(let l=6;l<=9;l++)if(c.spells.filter(s=>s.level===l).length>1)errors.push('Only one Mystic Arcanum at spell level '+l+'.');for(const name of d.unresolvedGrantedSpells)warnings.push('Granted spell needs catalogue record or approval: '+name);if(c.classes.some(x=>classEntry(x,data)?.name==='Blood Hunter'&&data.find(y=>y.id===x.subclass)?.name.includes('Profane Soul')))warnings.push('Profane Soul pact spells need manual slot overrides.');
  if(d.pact[0])warnings.push('Pact slots are separate; Avrae import needs manual pact counters or slot overrides.');
  if(c.classes.length>1&&new Set(c.classes.map(x=>classEntry(x,data)?.casting).filter(Boolean)).size>1)warnings.push('Avrae Google Sheets exports one default casting ability; verify individual spell overrides.');
  if(c.attacks.length>27)errors.push('Avrae export supports at most 27 attacks.');

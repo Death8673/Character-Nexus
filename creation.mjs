@@ -1,3 +1,4 @@
+import {classSpellMember,thirdCaster} from './spell-rules.mjs';
 // Deterministic creation choices: never mutate catalogue records or write grants into manual fields.
 const ABILITIES=['str','dex','con','int','wis','cha'];
 const skillKey=id=>id?.startsWith('skill-')?id.slice(6).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()):null;
@@ -103,17 +104,17 @@ export function featEligible(r,c,data,state=creationState(c,data)){
 
 export function spellEligible(r,c,data){
  if(!r||r.category!=='spells')return false;
- if(c.classes.some(cl=>{const sub=data.find(x=>x.id===cl.subclass),cls=data.find(x=>x.id===cl.id);return subclassMatches(sub,cls)&&sub.builder?.grantedSpells?.some(([at,...names])=>cl.level>=at&&names.some(n=>normalized(n)===normalized(r.name)));}))return true;
- if(!r.classes?.length)return false; // use explicit manual mode for non-modelled spell grants
  return c.classes.some(cl=>{
   const e=data.find(x=>x.id===cl.id);if(!e)return false;
-  const sub=data.find(x=>x.id===cl.subclass),third=(e.name==='Fighter'&&/eldritch knight/i.test(sub?.name||''))||(e.name==='Rogue'&&/arcane trickster/i.test(sub?.name||''));
-  if(!r.classes.includes(third?'Wizard':e.name))return false;
+  const found=data.find(x=>x.id===cl.subclass),sub=subclassMatches(found,e)&&cl.level>=(e.builder?.subclassLevel??(c.edition==='2024'?3:({Cleric:1,Druid:2,Sorcerer:1,Warlock:1,Wizard:2}[e.name]||3)))?found:null;
+  const listed=(rows)=>rows?.some(([at,...names])=>cl.level>=at&&names.some(n=>normalized(n)===normalized(r.name)));
+  if(listed(sub?.builder?.grantedSpells)||listed(e.builder?.grantedSpells))return true;
+  const third=thirdCaster(e,sub);
+  if(!listed(sub?.builder?.accessSpells)&&!classSpellMember(r,third?'Wizard':e.name,c.edition)&&!(c.edition==='2014'&&sub?.name==='Divine Soul'&&classSpellMember(r,'Cleric',c.edition)))return false;
   const sc=e.builder?.levels?.find(x=>x.level===cl.level)?.spellcasting;
   if(third&&cl.level>=3)return r.level===0||r.level<=(cl.level>=19?4:cl.level>=13?3:cl.level>=7?2:1);
-  if(sc){if(r.level===0)return (sc.cantrips_known||0)>0;return (sc['spell_slots_level_'+r.level]||0)>0||(e.name==='Warlock'&&r.level>=6&&cl.level>=({6:11,7:13,8:15,9:17}[r.level]||99));}
+  if(sc){if(r.level===0)return (sc.cantrips_known||0)>0;if(e.name==='Warlock')return r.level<=Math.min(5,Math.ceil(cl.level/2))||(r.level>=6&&cl.level>=({6:11,7:13,8:15,9:17}[r.level]||99));return (sc['spell_slots_level_'+r.level]||0)>0;}
   if(e.name==='Artificer')return r.level===0||r.level<=Math.min(5,Math.floor((cl.level+3)/4));
   return false;
  });
 }
-
