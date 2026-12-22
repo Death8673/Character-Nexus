@@ -1,6 +1,39 @@
 import {classSpellMember,thirdCaster,profaneSoul,profaneMagic} from './spell-rules.mjs';
 // Deterministic creation choices: never mutate catalogue records or write grants into manual fields.
 const ABILITIES=['str','dex','con','int','wis','cha'];
+const SKILL_KEYS=['acrobatics','animalHandling','arcana','athletics','deception','history','insight','intimidation','investigation','medicine','nature','perception','performance','persuasion','religion','sleightOfHand','stealth','survival'];
+const camelToKebab=k=>String(k).replace(/([A-Z])/g,'-$1').toLowerCase();
+const skillLabel=k=>String(k).replace(/([A-Z])/g,' $1').replace(/^./,c=>c.toUpperCase());
+const effectSkillObj=(k,expertise=false)=>({id:'skill-'+camelToKebab(k),name:'Skill: '+skillLabel(k),...(expertise?{expertise:true}:{})});
+function asiPresetOptions(preset){
+ const opts=[];
+ if(preset==='2-1'||preset==='2-1-or-1-1-1'){
+  for(const a of ABILITIES)for(const b of ABILITIES)if(a!==b)opts.push({id:a+'2-'+b+'1',name:a.toUpperCase()+' +2, '+b.toUpperCase()+' +1',bonuses:{[a]:2,[b]:1}});
+ }
+ if(preset==='1-1-1'||preset==='2-1-or-1-1-1'){
+  for(let i=0;i<ABILITIES.length;i++)for(let j=i+1;j<ABILITIES.length;j++)for(let k=j+1;k<ABILITIES.length;k++){
+   const a=ABILITIES[i],b=ABILITIES[j],c=ABILITIES[k];
+   opts.push({id:a+'1-'+b+'1-'+c+'1',name:a.toUpperCase()+' +1, '+b.toUpperCase()+' +1, '+c.toUpperCase()+' +1',bonuses:{[a]:1,[b]:1,[c]:1}});
+  }
+ }
+ return opts;
+}
+function effectChoices(ef){
+ if(!ef)return [];
+ const out=[];
+ if(ef.asiChoices==='1'){
+  out.push({label:'Ability score increase (+1)',choose:1,type:'ability',level:1,options:ABILITIES.map(a=>({id:a,name:a.toUpperCase()+' +1',bonus:1,max:20}))});
+ }else if(['2-1','1-1-1','2-1-or-1-1-1'].includes(ef.asiChoices)){
+  const labels={'2-1':'Ability score increases (+2 / +1)','1-1-1':'Ability score increases (+1 / +1 / +1)','2-1-or-1-1-1':'Ability score increases (+2/+1 or +1/+1/+1)'};
+  out.push({label:labels[ef.asiChoices],choose:1,type:'asi',level:1,options:asiPresetOptions(ef.asiChoices)});
+ }
+ if(ef.skillChoices&&Number(ef.skillChoices.count)>0){
+  const list=(Array.isArray(ef.skillChoices.from)&&ef.skillChoices.from.length?ef.skillChoices.from:SKILL_KEYS).filter(k=>SKILL_KEYS.includes(k));
+  if(list.length)out.push({label:'Skill proficiency',choose:Math.min(list.length,Number(ef.skillChoices.count)),type:'proficiency',level:1,options:list.map(k=>effectSkillObj(k))});
+ }
+ return out;
+}
+
 const skillKey=id=>id?.startsWith('skill-')?id.slice(6).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()):null;
 const commonLanguages=['Common','Common Sign Language','Draconic','Dwarvish','Elvish','Giant','Gnomish','Goblin','Halfling','Orc'].map(name=>({id:name.toLowerCase().replaceAll(' ','-'),name}));
 const uniq=a=>[...new Set(a)];
@@ -17,7 +50,15 @@ export function creationState(c,data){
  const addFeature=(f,source,level)=>{if((f.level||1)<=level)features.push({...f,source});};
  function grants(b,source,level){if(!b)return;for(const p of b.proficiencies||[])fixed.push(p);for(const p of b.languages||[])langs.push(p);for(const [a,n] of Object.entries(b.bonuses||{}))if(a in bonuses)bonuses[a]+=n;for(const f of b.features||[])addFeature(f,source,level);for(const [at,...spells] of b.grantedSpells||[])if(at<=level)grantedSpellNames.push(...spells);if(b.originFeat)originFeats.push({name:b.originFeat,note:b.originFeatNote||''});}
  function addGroups(b,prefix,source,level){for(const [i,g] of (b?.choices||[]).entries())if((g.level||1)<=level)groups.push({...g,key:prefix+':'+i,source});}
- function source(record,key,level=1,multi=false){if(!record)return;const b=record.builder;if(!b){missing.push(record.name);return;}if(b.partial)missing.push(record.name+' (partial)');const grant=multi?b.multi||{}:b;grants(grant,record.name,level);if(multi)for(const f of b.features||[])addFeature(f,record.name,level);addGroups(grant,key,record.name,level);if(multi){const progression=b.progressionChoices||[];addGroups({choices:progression},key+':progression',record.name,level);for(const [i,g] of (b.choices||[]).entries())if((g.level||1)<=level&&((g.level||1)>1||['feature','option'].includes(g.type))&&!progression.some(x=>x.label===g.label&&(x.level||1)===(g.level||1)))groups.push({...g,key:key+':extra-progression:'+i,source:record.name});}}
+ function applyEffects(ef,key,srcName,markSkills=false){
+  if(!ef)return;
+  for(const [a,n] of Object.entries(ef.abilityBonuses||{}))if(a in bonuses&&Number.isFinite(Number(n)))bonuses[a]+=Number(n);
+  for(const k of ef.skillProficiencies||[])if(SKILL_KEYS.includes(k)){const o=effectSkillObj(k);fixed.push(o);if(markSkills){seen.add(o.id);seen.add('prof:'+profKey(o));skills[k]=Math.max(skills[k]||0,1);}}
+  for(const k of ef.skillExpertise||[])if(SKILL_KEYS.includes(k)){const o=effectSkillObj(k,true);fixed.push(o);if(markSkills){seen.add(o.id);seen.add('prof:'+profKey(o));skills[k]=2;}}
+  for(const a of ef.saveProficiencies||[])if(ABILITIES.includes(a))saveGrants.push(a);
+  const ec=effectChoices(ef);if(ec.length)addGroups({choices:ec},key+':effects',srcName,1);
+ }
+ function source(record,key,level=1,multi=false){if(!record)return;const b=record.builder,ef=record.effects;if(!b&&!ef){missing.push(record.name);return;}if(b){if(b.partial)missing.push(record.name+' (partial)');const grant=multi?b.multi||{}:b;grants(grant,record.name,level);if(multi)for(const f of b.features||[])addFeature(f,record.name,level);addGroups(grant,key,record.name,level);if(multi){const progression=b.progressionChoices||[];addGroups({choices:progression},key+':progression',record.name,level);for(const [i,g] of (b.choices||[]).entries())if((g.level||1)<=level&&((g.level||1)>1||['feature','option'].includes(g.type))&&!progression.some(x=>x.label===g.label&&(x.level||1)===(g.level||1)))groups.push({...g,key:key+':extra-progression:'+i,source:record.name});}}if(ef&&!multi)applyEffects(ef,key,record.name,false);}
  // Fixed grants from background and ancestry are known before class skill choices.
  source(byId.get(c.background),'background:'+c.background);source(byId.get(c.race),'race:'+c.race,totalLevel(c));
  c.classes.forEach((x,i)=>{let e=byId.get(x.id);source(e,'class:'+x.id,x.level,i>0);let sub=byId.get(x.subclass);if(subclassMatches(sub,e)&&x.level>=(e?.builder?.subclassLevel??(c.edition==='2024'?3:({Cleric:1,Druid:2,Sorcerer:1,Warlock:1,Wizard:2}[e?.name]||3))))source(sub,'subclass:'+sub.id,x.level);});
@@ -29,11 +70,15 @@ export function creationState(c,data){
  groups.sort((a,b)=>Number(b.type==='heritage')-Number(a.type==='heritage'));
  let resolved=[];
  function applyFeat(f,key,note=''){
-  if(!f?.builder||!allowed(f,c.edition)){if(f?.name)warnings.push('Feat requires staff approval: '+f.name);return;}
-  if(f.builder.partial)missing.push(f.name+' (partial)');
-  grants(f.builder,f.name,1);for(const p of f.builder.proficiencies||[]){seen.add(p.id);seen.add('prof:'+profKey(p));let k=skillKey(p.id);if(k)skills[k]=Math.max(skills[k]||0,1);}
-  for(const l of f.builder.languages||[])seen.add('language:'+l.id);
-  const featBuilder=note&&f.name==='Magic Initiate'?{...f.builder,choices:(f.builder.choices||[]).map(g=>g.label==='Magic Initiate class'?{...g,options:g.options.filter(o=>o.name===note)}:g)}:f.builder;addGroups(featBuilder,key,f.name,1);featApplications.push(f.name);
+  if((!f?.builder&&!f?.effects)||!allowed(f,c.edition)){if(f?.name)warnings.push('Feat requires staff approval: '+f.name);return;}
+  if(f.builder){
+   if(f.builder.partial)missing.push(f.name+' (partial)');
+   grants(f.builder,f.name,1);for(const p of f.builder.proficiencies||[]){seen.add(p.id);seen.add('prof:'+profKey(p));let k=skillKey(p.id);if(k)skills[k]=Math.max(skills[k]||0,1);}
+   for(const l of f.builder.languages||[])seen.add('language:'+l.id);
+   const featBuilder=note&&f.name==='Magic Initiate'?{...f.builder,choices:(f.builder.choices||[]).map(g=>g.label==='Magic Initiate class'?{...g,options:g.options.filter(o=>o.name===note)}:g)}:f.builder;addGroups(featBuilder,key,f.name,1);
+  }
+  if(f.effects)applyEffects(f.effects,key,f.name,true);
+  featApplications.push(f.name);
  }
  for(const f of originFeats.slice())applyFeat(data.find(r=>r.category==='feats'&&r.edition===c.edition&&r.name===f.name&&!r.disabled&&r.approval!=='denied'),'origin:'+f.name,f.note);
  if(c.edition==='2014'&&byId.get(c.race)?.builder?.startingFeat){const options=data.filter(f=>f.category==='feats'&&f.edition==='2014'&&f.builder&&!f.disabled&&!f.referenceOnly&&f.approval!=='denied').map(f=>({id:f.id,name:f.name}));groups.push({key:'variant-human-feat',source:'Variant Human',label:'Starting feat',type:'originfeat',choose:1,options});}

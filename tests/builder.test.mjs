@@ -181,3 +181,157 @@ test('exporting the custom pack produces valid schema 1 JSON that can be re-impo
  assert.equal(reimported.length,8);assert.ok(reimported.some(e=>e.enrich===true&&e.id===stub.id));
  assert.deepEqual(exportCustomPack([]),{schema:1,name:'My custom content',entries:[]});
 });
+
+// ---- Mechanical Effects automation ----
+test('custom species, feat, and equipped item apply fixed ASIs, ASI choices, and ability floors',()=>{
+ const species=make({mode:'new',category:'races',edition:'2024',name:'Starborn',speed:35,details:'Celestial heritage.',effects:{abilityBonuses:{con:2},asiChoices:'2-1',darkvision:60}});
+ const gauntlets=make({mode:'new',category:'items',edition:'2024',name:'Titan Gauntlets',itemType:'Wondrous Item',rarity:'Uncommon',details:'Sets Strength to 19.',effects:{abilityFloors:{str:19},abilityBonuses:{wis:1}}});
+ const cat=pipeline(upsertCustom(upsertCustom([],species),gauntlets));
+ const c=character('2024','Fighter',4);
+ c.stats={str:10,dex:12,con:14,int:10,wis:12,cha:10};
+ c.race=species.id;
+ const asiGroup=creationState(c,cat).groups.find(g=>g.type==='asi'&&g.source==='Starborn');
+ assert.ok(asiGroup,'Starborn ASI choice group exists');
+ fill(c,asiGroup,['dex2-cha1']);
+ // Without gauntlets: STR 10, DEX 14, CON 16, WIS 12, CHA 11
+ let d=derived(c,cat);
+ assert.equal(d.stats.str,10);
+ assert.equal(d.stats.dex,14);
+ assert.equal(d.stats.con,16);
+ assert.equal(d.stats.cha,11);
+ assert.equal(d.speed,35);
+ assert.equal(d.darkvision,60);
+ // Equip gauntlets -> STR jumps to floor 19 (+4), WIS gains +1 -> 13
+ c.items.push({id:gauntlets.id,name:gauntlets.name,qty:1,equipped:true});
+ d=derived(c,cat);
+ assert.equal(d.stats.str,19);
+ assert.equal(d.mods.str,4);
+ assert.equal(d.stats.wis,13);
+ // Unequip gauntlets -> STR returns to 10, WIS returns to 12
+ c.items[0].equipped=false;
+ d=derived(c,cat);
+ assert.equal(d.stats.str,10);
+ assert.equal(d.stats.wis,12);
+ // Floor never lowers a higher stat
+ c.stats.str=20;
+ c.items[0].equipped=true;
+ assert.equal(derived(c,cat).stats.str,20);
+});
+
+test('custom skill proficiencies, expertise, skill choices, save proficiencies and flat save bonus update derived sheet',()=>{
+ const bg=make({mode:'new',category:'backgrounds',edition:'2014',name:'Shadow Archivist',details:'Keeper of secrets.',effects:{skillProficiencies:['arcana'],skillExpertise:['stealth'],skillChoices:{count:1,from:['history','investigation']},saveProficiencies:['wis']}});
+ const cloak=make({mode:'new',category:'items',edition:'2014',name:'Mantle of Warding',itemType:'Wondrous Item',rarity:'Uncommon',details:'+1 to all saves and AC.',effects:{saveBonus:1,acBonus:1,initiativeBonus:2,speedBonus:10,hpPerLevel:1}});
+ const cat=pipeline(upsertCustom(upsertCustom([],bg),cloak));
+ const c=character('2014','Fighter',5); // PB = +3
+ c.stats={str:14,dex:14,con:12,int:12,wis:10,cha:10};
+ c.background=bg.id;
+ const skGroup=creationState(c,cat).groups.find(g=>g.source==='Shadow Archivist'&&g.type==='proficiency');
+ assert.ok(skGroup);
+ fill(c,skGroup,['skill-history']);
+ const baseD=derived(c,cat);
+ assert.equal(baseD.skillProficiencies.arcana,1);
+ assert.equal(baseD.skillProficiencies.stealth,2);
+ assert.equal(baseD.skillProficiencies.history,1);
+ assert.equal(baseD.skillMods.stealth,2+3*2); // DEX +2 + 2*PB(3) = +8
+ assert.ok(baseD.saveProficiencies.includes('wis'));
+ assert.equal(baseD.saves.wis,0+3); // WIS +0 + PB 3
+ // Equip cloak -> +1 to all saves, +1 AC, +2 init, +10 speed, +5 HP (level 5)
+ c.items.push({id:cloak.id,name:cloak.name,qty:1,equipped:true});
+ const eqD=derived(c,cat);
+ assert.equal(eqD.saveBonus,1);
+ assert.equal(eqD.saves.wis,0+3+1);
+ assert.equal(eqD.saves.cha,0+1);
+ assert.equal(eqD.ac,baseD.ac+1);
+ assert.equal(eqD.initiative,baseD.initiative+2);
+ assert.equal(eqD.speed,baseD.speed+10);
+ assert.equal(eqD.hp,baseD.hp+5);
+});
+
+test('equipped custom weapons auto-generate attack and damage formulas and unequipping removes them',()=>{
+ const blade=make({mode:'new',category:'items',edition:'2014',name:'Sunblade +2',itemType:'Weapon',rarity:'Rare',details:'A radiant finesse longsword.',effects:{weapon:{damage:'1d8',damageType:'radiant',ability:'finesse',magicBonus:2,properties:['finesse','versatile'],versatileDamage:'1d10',proficient:true}}});
+ const bow=make({mode:'new',category:'items',edition:'2014',name:'Windstrike Longbow +1',itemType:'Weapon',rarity:'Uncommon',details:'A swift bow.',effects:{weapon:{damage:'1d8',damageType:'piercing',ability:'auto',magicBonus:1,properties:['ranged','heavy','two-handed'],proficient:true}}});
+ const cat=pipeline(upsertCustom(upsertCustom([],blade),bow));
+ const c=character('2014','Fighter',5); // PB +3
+ c.stats={str:12,dex:18,con:14,int:10,wis:10,cha:10}; // STR +1, DEX +4
+ c.items.push({id:blade.id,name:blade.name,qty:1,equipped:true});
+ c.items.push({id:bow.id,name:bow.name,qty:1,equipped:true});
+ const d=derived(c,cat);
+ assert.equal(d.weaponAttacks.length,2);
+ const sw=d.weaponAttacks.find(w=>w.id===blade.id);
+ assert.equal(sw.ability,'dex'); // finesse chooses higher DEX (+4) over STR (+1)
+ assert.equal(sw.toHit,4+3+2); // +9
+ assert.equal(sw.damage,'1d8 + 6 radiant');
+ assert.equal(sw.versatile,'1d10 + 6 radiant');
+ const bw=d.weaponAttacks.find(w=>w.id===bow.id);
+ assert.equal(bw.ability,'dex'); // ranged auto -> DEX
+ assert.equal(bw.toHit,4+3+1); // +8
+ assert.equal(bw.damage,'1d8 + 5 piercing');
+ // Unequip blade -> only bow remains
+ c.items[0].equipped=false;
+ const d2=derived(c,cat);
+ assert.equal(d2.weaponAttacks.length,1);
+ assert.equal(d2.weaponAttacks[0].id,bow.id);
+});
+
+test('equipped custom armor, shield, and magic AC bonus compute AC accurately and respect acOverride',()=>{
+ const halfPlate=make({mode:'new',category:'items',edition:'2014',name:'Mithral Half Plate +1',itemType:'Armor',rarity:'Rare',details:'Medium armor.',effects:{armor:{category:'medium',baseAC:15,maxDex:2,acBonus:1}}});
+ const heavyPlate=make({mode:'new',category:'items',edition:'2014',name:'Plate Armor',itemType:'Armor',rarity:'Common',details:'Heavy armor.',effects:{armor:{category:'heavy',baseAC:18}}});
+ const shield=make({mode:'new',category:'items',edition:'2014',name:'Aegis Shield +1',itemType:'Shield',rarity:'Rare',details:'Magic shield.',effects:{armor:{category:'shield',baseAC:2,acBonus:1}}});
+ const ring=make({mode:'new',category:'items',edition:'2014',name:'Ring of Ward',itemType:'Ring',rarity:'Rare',details:'+1 AC.',effects:{acBonus:1}});
+ let packs=[];for(const x of [halfPlate,heavyPlate,shield,ring])packs=upsertCustom(packs,x);
+ const cat=pipeline(packs);
+ const c=character('2014','Fighter',4);
+ c.stats={str:16,dex:16,con:14,int:10,wis:10,cha:10}; // DEX +3
+ assert.equal(derived(c,cat).ac,13); // unarmored 10 + 3
+ // Half plate +1 (15 + min(3,2) + 1 = 18) + Shield +1 (2 + 1 = 3) + Ring (+1) = 22
+ c.items.push({id:halfPlate.id,name:halfPlate.name,qty:1,equipped:true},{id:shield.id,name:shield.name,qty:1,equipped:true},{id:ring.id,name:ring.name,qty:1,equipped:true});
+ assert.equal(derived(c,cat).ac,22);
+ // Heavy plate (18 + 0 = 18) with shield (3) + ring (1) = 22; unequip halfPlate
+ c.items[0].equipped=false;
+ c.items.push({id:heavyPlate.id,name:heavyPlate.name,qty:1,equipped:true});
+ assert.equal(derived(c,cat).ac,22);
+ // Manual acOverride takes precedence
+ c.acOverride=25;
+ assert.equal(derived(c,cat).ac,25);
+ c.acOverride=null;
+ // Unequip all -> back to unarmored 13
+ for(const it of c.items)it.equipped=false;
+ assert.equal(derived(c,cat).ac,13);
+});
+
+test('damage resistances, immunities, vulnerabilities, and condition immunities aggregate without duplicates',()=>{
+ const species=make({mode:'new',category:'races',edition:'2014',name:'Emberkin',details:'Fire-born.',effects:{resistances:['fire','necrotic'],vulnerabilities:['cold'],darkvision:60}});
+ const feat=make({mode:'new',category:'feats',edition:'2014',name:'Venomproof',featType:'general',details:'Immune to poison.',effects:{resistances:['fire','acid'],immunities:['poison'],conditionImmunities:['poisoned']}});
+ const item=make({mode:'new',category:'items',edition:'2014',name:'Frostguard Amulet',itemType:'Wondrous Item',rarity:'Rare',details:'Wards against lightning and charm.',effects:{resistances:['lightning','acid'],immunities:['poison'],conditionImmunities:['charmed','poisoned'],darkvision:120}});
+ let packs=[];for(const x of [species,feat,item])packs=upsertCustom(packs,x);
+ const cat=pipeline(packs);
+ const c=character('2014','Fighter',4);
+ c.race=species.id;
+ c.feats.push(feat.id);
+ c.items.push({id:item.id,name:item.name,qty:1,equipped:true});
+ const d=derived(c,cat);
+ assert.deepEqual(d.resistances.sort(),['acid','fire','lightning','necrotic']);
+ assert.deepEqual(d.immunities,['poison']);
+ assert.deepEqual(d.vulnerabilities,['cold']);
+ assert.deepEqual(d.conditionImmunities.sort(),['charmed','poisoned']);
+ assert.equal(d.darkvision,120);
+ // Unequip item -> lightning, charmed removed, darkvision drops back to 60
+ c.items[0].equipped=false;
+ const d2=derived(c,cat);
+ assert.deepEqual(d2.resistances.sort(),['acid','fire','necrotic']);
+ assert.deepEqual(d2.conditionImmunities,['poisoned']);
+ assert.equal(d2.darkvision,60);
+});
+
+test('buildCustomEntry and formFromRecord round-trip effects and validate errors without throwing',()=>{
+ const form={mode:'new',category:'items',edition:'2024',name:'Flamebrand +1',itemType:'Weapon',rarity:'Rare',details:'Blazing sword.',effects:{acBonus:1,weapon:{damage:'1d8',damageType:'slashing',ability:'finesse',magicBonus:1,properties:['finesse','light'],proficient:true},resistances:['fire']}};
+ const {entry,errors}=buildCustomEntry(form);
+ assert.deepEqual(errors,[]);
+ assert.deepEqual(entry.effects.weapon,{damage:'1d8',damageType:'slashing',ability:'finesse',magicBonus:1,properties:['finesse','light'],proficient:true});
+ assert.deepEqual(entry.effects.resistances,['fire']);
+ const back=formFromRecord(entry,'edit');
+ assert.deepEqual(back.effects,entry.effects);
+ // Invalid numeric effect reports error instead of throwing
+ const bad=buildCustomEntry({...form,effects:{abilityFloors:{str:99}}});
+ assert.ok(bad.errors.some(e=>/STR floor/i.test(e)));
+});
