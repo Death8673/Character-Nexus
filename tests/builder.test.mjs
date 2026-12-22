@@ -335,3 +335,95 @@ test('buildCustomEntry and formFromRecord round-trip effects and validate errors
  const bad=buildCustomEntry({...form,effects:{abilityFloors:{str:99}}});
  assert.ok(bad.errors.some(e=>/STR floor/i.test(e)));
 });
+
+// ---- SRD mechanical automation (built-in catalogue effects) ----
+const srdItem=(name,ed='2014')=>{const row=data.find(x=>x.category==='items'&&x.name===name&&x.edition===ed&&x.referenceOnly!==true&&x.rights==='CC-BY-4.0');assert.ok(row,'SRD item '+name+' '+ed);return row;};
+const equip=(c,...names)=>{for(const n of names){const r=srdItem(n,c.edition);c.items.push({id:r.id,name:r.name,qty:1,equipped:true});}return c;};
+
+test('SRD catalogue effects are only on SRD/open CC-BY entries',()=>{
+ const withEffects=data.filter(r=>r.effects);
+ assert.ok(withEffects.length>=250,'expected SRD effects, got '+withEffects.length);
+ for(const r of withEffects){assert.notEqual(r.referenceOnly,true,r.id);assert.equal(r.rights,'CC-BY-4.0',r.id);}
+});
+
+test('SRD Plate + Shield + Cloak of Protection compute AC in both editions',()=>{
+ for(const ed of ['2014','2024']){
+  const c=character(ed,'Fighter',5);c.stats.dex=16;
+  assert.equal(derived(c,data).ac,13);
+  equip(c,'Plate Armor','Shield');
+  assert.equal(derived(c,data).ac,20,ed); // 18 + 2
+  equip(c,'Cloak of Protection');
+  const d=derived(c,data);
+  assert.equal(d.ac,21,ed);
+  assert.equal(d.saves.dex,3+1,ed); // DEX +3 save (not proficient) + cloak +1
+  c.items.find(i=>i.name==='Cloak of Protection').equipped=false;
+  assert.equal(derived(c,data).ac,20,ed);
+ }
+ const m=character('2014','Wizard',1);m.stats.dex=16;equip(m,'Chain Shirt');
+ assert.equal(derived(m,data).ac,15); // 13 + min(3,2)
+ const l=character('2014','Rogue',1);l.stats.dex=16;equip(l,'Studded Leather Armor');
+ assert.equal(derived(l,data).ac,15); // 12 + 3
+});
+
+test('SRD Rapier, Longsword and Longbow generate correct attacks',()=>{
+ for(const ed of ['2014','2024']){
+  const c=character(ed,'Fighter',1);c.stats={str:16,dex:12,con:12,int:10,wis:10,cha:10};
+  equip(c,'Rapier','Longsword','Longbow');
+  const d=derived(c,data),pb=d.pb;
+  const rap=d.weaponAttacks.find(w=>w.name==='Rapier');
+  assert.equal(rap.ability,'str');assert.equal(rap.toHit,3+pb);assert.equal(rap.damage,'1d8 + 3 piercing');
+  const ls=d.weaponAttacks.find(w=>w.name==='Longsword');
+  assert.equal(ls.damage,'1d8 + 3 slashing');assert.equal(ls.versatile,'1d10 + 3 slashing');
+  const lb=d.weaponAttacks.find(w=>w.name==='Longbow');
+  assert.equal(lb.ability,'dex');assert.equal(lb.toHit,1+pb);assert.equal(lb.damage,'1d8 + 1 piercing');
+  c.stats.dex=18;
+  assert.equal(derived(c,data).weaponAttacks.find(w=>w.name==='Rapier').ability,'dex');
+ }
+ const f=character('2014','Fighter',1);equip(f,'Sun Blade');
+ const sb=derived(f,data).weaponAttacks[0];
+ assert.equal(sb.magicBonus,2);assert.equal(sb.damageType,'radiant');
+});
+
+test('SRD ability-floor items raise scores without lowering higher scores',()=>{
+ const c=character('2014','Fighter',1);c.stats.str=10;c.stats.con=20;c.stats.int=8;
+ equip(c,'Gauntlets of Ogre Power','Amulet of Health','Headband of Intellect');
+ let d=derived(c,data);
+ assert.equal(d.stats.str,19);assert.equal(d.stats.con,20);assert.equal(d.stats.int,19);
+ equip(c,'Belt of Storm Giant Strength');
+ assert.equal(derived(c,data).stats.str,29);
+ const g=character('2024','Fighter',1);g.stats.str=12;equip(g,'Gauntlets of Ogre Power');
+ assert.equal(derived(g,data).stats.str,19);
+ const rapier=character('2014','Fighter',1);rapier.stats.str=8;equip(rapier,'Gauntlets of Ogre Power','Longsword');
+ assert.equal(derived(rapier,data).weaponAttacks[0].damage,'1d8 + 4 slashing');
+});
+
+test('SRD species resistances and darkvision automate; Dragonborn/2024 Tiefling choices stay manual',()=>{
+ const t=character('2014','Warlock',1);t.race=find('races','Tiefling').id;
+ assert.deepEqual(derived(t,data).resistances,['fire']);assert.equal(derived(t,data).darkvision,60);
+ for(const n of ['Dwarf','Hill Dwarf','Mountain Dwarf','Stout Halfling']){const c=character('2014','Fighter',1);c.race=find('races',n).id;assert.deepEqual(derived(c,data).resistances,['poison'],n);}
+ const dw=character('2024','Fighter',1);dw.race=find('races','Dwarf','2024').id;
+ assert.deepEqual(derived(dw,data).resistances,['poison']);assert.equal(derived(dw,data).darkvision,120);
+ const drow=character('2014','Wizard',1);drow.race=find('races','Drow').id;assert.equal(derived(drow,data).darkvision,120);
+ const elf=character('2014','Wizard',1);elf.race=find('races','Elf').id;equip(elf,'Robe of Eyes');assert.equal(derived(elf,data).darkvision,120);
+ const db=character('2014','Fighter',1);db.race=find('races','Dragonborn (Player\'s Handbook)').id;assert.deepEqual(derived(db,data).resistances,[]);
+ const t2=character('2024','Warlock',1);t2.race=find('races','Tiefling','2024').id;assert.deepEqual(derived(t2,data).resistances,[]);assert.equal(derived(t2,data).darkvision,60);
+ const p=character('2014','Fighter',1);equip(p,'Ring of Fire Resistance','Periapt of Proof against Poison','Red Dragon Scale Mail');
+ const pd=derived(p,data);assert.deepEqual([...pd.resistances].sort(),['fire']);assert.deepEqual(pd.immunities,['poison']);assert.deepEqual(pd.conditionImmunities,['poisoned']);
+});
+
+test('SRD species and feat bonuses already handled by builder/engine are not double-counted',()=>{
+ const tiefling=find('races','Tiefling');
+ assert.deepEqual(tiefling.builder.bonuses,{int:1,cha:2});assert.equal(tiefling.effects.abilityBonuses,undefined);
+ const t=character('2014','Warlock',1);t.race=tiefling.id;t.stats={str:10,dex:10,con:10,int:10,wis:10,cha:10};
+ assert.equal(derived(t,data).stats.cha,12);assert.equal(derived(t,data).stats.int,11);
+ const hd=character('2014','Fighter',4);hd.race=find('races','Hill Dwarf').id;const base=character('2014','Fighter',4);
+ assert.equal(derived(hd,data).hp-derived(base,data).hp>=4,true);
+ const d24=character('2024','Fighter',4);const hp0=derived(d24,data).hp;d24.race=find('races','Dwarf','2024').id;
+ assert.equal(derived(d24,data).hp,hp0+4); // Dwarven Toughness once
+ const alert=character('2024','Fighter',1);alert.feats.push(find('feats','Alert','2024').id);
+ assert.equal(find('feats','Alert','2024').effects,undefined);
+ assert.equal(derived(alert,data).initiative,derived(character('2024','Fighter',1),data).initiative+derived(alert,data).pb);
+ for(const n of ['Tough','Mobile'])for(const r of data.filter(x=>x.category==='feats'&&x.name===n))assert.equal(r.effects,undefined,r.id);
+ const tough=character('2014','Fighter',8);const th0=derived(tough,data).hp;tough.feats.push(find('feats','Tough').id);assert.equal(derived(tough,data).hp,th0+16);
+ const vh=character('2014','Fighter');vh.race=find('races','Variant Human').id;assert.equal(find('races','Variant Human').effects,undefined);
+});
