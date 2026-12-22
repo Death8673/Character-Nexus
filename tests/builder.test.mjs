@@ -65,3 +65,119 @@ test('printed character sheet uses real line breaks in Features, Spells and Inve
  assert.ok(!fn.includes(bs+bs+'n'),'printCharacter contains literal backslash-n');
  assert.equal(fn.split("'"+bs+"n").length-1,4);
 });
+
+// ---- In-app custom content editor helpers ----
+import {CUSTOM_PACK_ID,combineCatalogue,upsertCustom,removeCustom,exportCustomPack,buildCustomEntry,customPackOf,uniqueCustomId,casterLevels,formFromRecord} from '../custom-content.mjs';
+import {featEligible} from '../creation.mjs';
+const pipeline=(packs)=>enrichCatalogueMetadata(mergeCatalogue(combineCatalogue(manifest.files.flatMap(p=>JSON.parse(fs.readFileSync(new URL(p,root)))),packs)).map(enrichClass).map(enrichBuilder));
+const make=(form,ctx={})=>{const {entry,errors}=buildCustomEntry(form,ctx);assert.deepEqual(errors,[],form.name);return normalizePack({schema:1,entries:[entry]})[0];};
+const baseForms={
+ classes:{mode:'new',name:'Test Warden',category:'classes',edition:'2014',details:'A test class.\nSecond line.',hitDie:10,saves:['str','wis'],casterType:'half',casting:'wis'},
+ subclasses:{mode:'new',name:'Test Circle',category:'subclasses',edition:'2014',details:'Subclass text.',parent:'srd:classes:druid'},
+ races:{mode:'new',name:'Test Folk',category:'races',edition:'2024',details:'Species text.',speed:30},
+ backgrounds:{mode:'new',name:'Test Upbringing',category:'backgrounds',edition:'2014',details:'Background text.'},
+ feats:{mode:'new',name:'Test Training',category:'feats',edition:'2024',details:'Feat text.',featType:'general',minLevel:4,prereqAbility:'str',prereqScore:13},
+ spells:{mode:'new',name:'Test Bolt',category:'spells',edition:'2014',details:'Spell text.',level:1,school:'Evocation',castingTime:'1 action',range:'60 feet',duration:'Instantaneous',components:'V, S',classes:['Wizard','Test Warden']},
+ items:{mode:'new',name:'Test Charm',category:'items',edition:'2024',details:'Item text.',itemType:'Wondrous Item',rarity:'Rare',attunement:true},
+};
+test('custom entries can be built for all seven categories and pass normalizePack',()=>{
+ for(const [cat,form] of Object.entries(baseForms)){
+  const e=make(form,{takenIds:new Set(data.map(x=>x.id))});
+  assert.equal(e.category,cat);assert.equal(e.local,true);assert.equal(e.source,'Custom homebrew');assert.equal(e.rights,'Author-owned');
+  assert.match(e.id,new RegExp('^local:'+cat+':'+form.edition+':'));
+  assert.ok(e.details.length>=1);
+ }
+ assert.deepEqual(make(baseForms.classes).details,['A test class.','Second line.']);
+ assert.equal(uniqueCustomId('feats','2014','Test Training',new Set(['local:feats:2014:test-training'])),'local:feats:2014:test-training-2');
+});
+test('custom entry validation reports errors instead of throwing',()=>{
+ assert.ok(buildCustomEntry({...baseForms.classes,name:''}).errors.some(e=>/name/i.test(e)));
+ assert.ok(buildCustomEntry({...baseForms.classes,saves:['str']}).errors.some(e=>/saving/i.test(e)));
+ assert.ok(buildCustomEntry({...baseForms.classes,casterType:'full',casting:''}).errors.some(e=>/ability/i.test(e)));
+ assert.ok(buildCustomEntry({...baseForms.spells,level:12}).errors.some(e=>/level/i.test(e)));
+ assert.ok(buildCustomEntry({...baseForms.spells,classes:[]}).errors.some(e=>/class/i.test(e)));
+ assert.ok(buildCustomEntry({...baseForms.subclasses,parent:''}).errors.some(e=>/parent/i.test(e)));
+});
+test('custom entries merge into the catalogue through the dedicated custom pack and become selectable',()=>{
+ let packs=[];
+ for(const form of Object.values(baseForms))packs=upsertCustom(packs,make(form));
+ assert.equal(packs.length,1);assert.equal(packs[0].id,CUSTOM_PACK_ID);assert.equal(packs[0].name,'My custom content');assert.equal(packs[0].entries.length,7);
+ const merged=pipeline(packs);
+ for(const form of Object.values(baseForms)){
+  const e=merged.find(x=>x.category===form.category&&x.name===form.name&&x.edition===form.edition);
+  assert.ok(e,form.name);assert.ok(selectable(e,form.edition),form.name+' selectable');assert.ok(e.local);
+ }
+ // upsert replaces rather than duplicates
+ packs=upsertCustom(packs,{...make(baseForms.items),rarity:'Legendary'});
+ assert.equal(customPackOf(packs).entries.length,7);assert.equal(customPackOf(packs).entries.find(e=>e.name==='Test Charm').rarity,'Legendary');
+});
+test('a custom subclass matches its parent class and a custom spell is eligible for its chosen classes',()=>{
+ let packs=[];for(const form of Object.values(baseForms))packs=upsertCustom(packs,make(form));
+ const merged=pipeline(packs);
+ const sub=merged.find(x=>x.name==='Test Circle'),druid=merged.find(x=>x.id==='srd:classes:druid'),wizard=merged.find(x=>x.id==='srd:classes:wizard');
+ assert.ok(subclassMatches(sub,druid));assert.ok(!subclassMatches(sub,wizard));
+ const byName=make({...baseForms.subclasses,name:'Named Parent Sub',parent:'Druid'});
+ assert.ok(subclassMatches(byName,druid));
+ const spell=merged.find(x=>x.name==='Test Bolt');
+ const c=newCharacter('t','2014');c.classes=[{id:wizard.id,level:3,subclass:''}];
+ assert.ok(spellEligible(spell,c,merged));
+ const cleric=merged.find(x=>x.category==='classes'&&x.name==='Cleric'&&x.edition==='2014');
+ const c2=newCharacter('t2','2014');c2.classes=[{id:cleric.id,level:3,subclass:''}];
+ assert.ok(!spellEligible(spell,c2,merged));
+ // custom half-caster class gets slots, and the spell lists the custom class name
+ const warden=merged.find(x=>x.name==='Test Warden');
+ assert.equal(warden.casting,'wis');assert.equal(warden.builder.levels.length,20);assert.equal(warden.builder.levels[1].spellcasting.spell_slots_level_1,2);
+ const c3=newCharacter('t3','2014');c3.classes=[{id:warden.id,level:3,subclass:''}];
+ assert.ok(spellEligible(spell,c3,merged));
+ assert.equal(casterLevels('full')[0].spellcasting.spell_slots_level_1,2);assert.equal(casterLevels(''),null);
+});
+test('custom feat type and prerequisites follow the builder shape',()=>{
+ const feat=make(baseForms.feats);
+ assert.equal(feat.builder.featType,'general');assert.deepEqual(feat.builder.prerequisites,{minimum_level:4,anyStats:{str:13}});
+ const merged=pipeline(upsertCustom([],feat));
+ const f=merged.find(x=>x.name==='Test Training');
+ const c=newCharacter('t','2024');c.classes=[{id:merged.find(x=>x.category==='classes'&&x.name==='Fighter'&&x.edition==='2024').id,level:4,subclass:''}];
+ c.stats={str:15,dex:10,con:10,int:10,wis:10,cha:10};assert.ok(featEligible(f,c,merged));
+ c.stats.str=10;assert.ok(!featEligible(f,c,merged));
+ assert.equal(formFromRecord(feat,'edit').prereqAbility,'str');
+});
+test('enriching a referenceOnly stub clears referenceOnly, updates details, and reverting restores the stub',()=>{
+ const stub=data.find(x=>x.referenceOnly&&x.category==='subclasses'&&['2014','2024'].includes(x.edition));
+ assert.ok(stub);assert.ok(!selectable(stub,stub.edition));
+ const {entry,errors}=buildCustomEntry({mode:'enrich',details:'My own summary line one.\nLine two.'},{prior:stub});
+ assert.deepEqual(errors,[]);assert.equal(entry.enrich,true);assert.equal(entry.id,stub.id);assert.equal(entry.name,stub.name);
+ let packs=upsertCustom([],normalizePack({schema:1,entries:[entry]})[0]);
+ let merged=pipeline(packs);
+ const unlocked=merged.find(x=>x.id===stub.id);
+ assert.equal(unlocked.referenceOnly,false);assert.ok(selectable(unlocked,stub.edition));
+ assert.deepEqual(unlocked.details,entry.details);assert.equal(unlocked.parent,stub.parent);
+ assert.ok(buildCustomEntry({mode:'enrich',details:'  '},{prior:stub}).errors.length);
+ // an imported pack added afterwards cannot hide the local rules
+ const imported={id:'uuid-pack',name:'later.json',entries:[{...stub,local:true}]};
+ assert.equal(pipeline([...packs,imported]).find(x=>x.id===stub.id).referenceOnly,false);
+ packs=removeCustom(packs,stub.id);
+ assert.equal(packs.length,0);
+ const reverted=pipeline(packs).find(x=>x.id===stub.id);
+ assert.equal(reverted.referenceOnly,true);assert.deepEqual(reverted.details,stub.details);assert.ok(!selectable(reverted,stub.edition));
+});
+test('enriching an unknown-edition stub keeps its edition, and removing one of several entries keeps the pack',()=>{
+ const stub=data.find(x=>x.referenceOnly&&x.edition==='unknown');
+ const {entry,errors}=buildCustomEntry({mode:'enrich',details:'Local text.'},{prior:stub});
+ assert.deepEqual(errors,[]);assert.equal(entry.edition,'unknown');
+ let packs=upsertCustom([],normalizePack({schema:1,entries:[entry]})[0]);
+ packs=upsertCustom(packs,make(baseForms.feats));
+ assert.equal(pipeline(packs).find(x=>x.id===stub.id).referenceOnly,false);
+ packs=removeCustom(packs,stub.id);
+ assert.equal(customPackOf(packs).entries.length,1);
+});
+test('exporting the custom pack produces valid schema 1 JSON that can be re-imported',()=>{
+ let packs=[];for(const form of Object.values(baseForms))packs=upsertCustom(packs,make(form));
+ const stub=data.find(x=>x.referenceOnly&&x.category==='feats'&&x.edition==='2014');
+ packs=upsertCustom(packs,normalizePack({schema:1,entries:[buildCustomEntry({mode:'enrich',details:'Local feat text.'},{prior:stub}).entry]})[0]);
+ const out=JSON.parse(JSON.stringify(exportCustomPack(packs)));
+ assert.equal(out.schema,1);assert.equal(out.entries.length,8);
+ assert.ok(out.entries.every(e=>!('approval' in e)&&!('local' in e)));
+ const reimported=normalizePack(out);
+ assert.equal(reimported.length,8);assert.ok(reimported.some(e=>e.enrich===true&&e.id===stub.id));
+ assert.deepEqual(exportCustomPack([]),{schema:1,name:'My custom content',entries:[]});
+});

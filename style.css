@@ -97,3 +97,29 @@ footer{max-width:1380px;border-top:1px solid #715739;text-align:center;padding:2
 
 /* Ability score boxes: stack the modifier and the guided-mode total on separate lines. */
 .stat{display:flex;flex-direction:column;align-items:center;gap:2px}.stat>small,.stat>strong{display:block;max-width:100%;line-height:1.3}.stat>strong{margin-top:2px}.stat>strong+small{margin-top:1px;white-space:normal;overflow-wrap:anywhere}
+
+/* In-app custom content editor */
+.custom-editor{width:min(760px,calc(100vw - 24px));max-height:min(90vh,920px);padding:0;color:var(--text);background:#130e1d;border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px #000c}
+.custom-editor::backdrop{background:#07040dcc;backdrop-filter:blur(2px)}
+.custom-form{display:grid;gap:14px;padding:20px 22px;overflow:auto;max-height:min(90vh,920px)}
+.custom-editor-head{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #634a6c;padding-bottom:10px}
+.custom-editor-head h3{margin:0}
+.custom-close{padding:.35rem .7rem;background:transparent}
+.custom-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.custom-field{display:grid;gap:4px}
+.custom-field input,.custom-field select,.custom-field textarea,.custom-details textarea{width:100%}
+.custom-details textarea{resize:vertical;min-height:140px;line-height:1.5}
+.custom-section{border:1px solid #49375a;border-radius:8px;padding:12px 14px;margin:0;display:grid;gap:10px;background:#ffffff05}
+.custom-section[hidden],.custom-editor [hidden]{display:none}
+.custom-section legend{color:var(--gold);font-family:Georgia,serif;padding:0 6px}
+.custom-checks{display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0}
+.custom-check{display:inline-flex;align-items:center;gap:6px;color:var(--text);font-size:14px}
+.custom-check input{width:auto;margin:0;accent-color:var(--gold)}
+.custom-errors{border:1px solid #c96b6b;background:#3a1620;border-radius:8px;padding:10px 14px;color:#ffd9d9}
+.custom-errors ul{margin:6px 0 0;padding-left:20px}
+.custom-editor-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-top:1px solid #634a6c;padding-top:12px}
+.custom-editor-foot .row{margin:0;justify-content:flex-end}
+.custom-save{background:#3b2752;border-color:var(--gold);color:var(--gold)}
+.custom-id{margin:0;font-size:12px;overflow-wrap:anywhere}
+.custom-form .notice{margin:0}
+@media (max-width:600px){.custom-editor{width:calc(100vw - 12px);max-height:94vh}.custom-form{padding:14px;max-height:94vh}.custom-grid{grid-template-columns:1fr}.custom-editor-foot{flex-direction:column;align-items:stretch}.custom-editor-foot .row{justify-content:stretch}.custom-editor-foot .row button{flex:1}}
