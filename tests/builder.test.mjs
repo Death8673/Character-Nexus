@@ -49,3 +49,12 @@ test('local packs can enrich unknown-edition reference items but not add unknown
  assert.equal(normalizePack({schema:1,entries:[{...base,edition:'unknown',enrich:true,details:['Text']}]})[0].edition,'unknown');
  assert.throws(()=>normalizePack({schema:1,entries:[{...base,edition:'unknown'}]}));
 });
+test('manual roll entry splits on spaces or commas, and stat modifier/total stack on separate lines',()=>{
+ const app=fs.readFileSync(new URL('app.mjs',root),'utf8');
+ const m=app.match(/raw\.trim\(\)\.split\((\/.*?\/)\)/);assert.ok(m,'manual roll split not found');
+ const split=new Function('return '+m[1])();
+ assert.deepEqual('18 18 18 18 9 18'.trim().split(split).map(Number),[18,18,18,18,9,18]);
+ assert.deepEqual('18, 17,16, 15,14 13'.trim().split(split).map(Number),[18,17,16,15,14,13]);
+ const css=fs.readFileSync(new URL('style.css',root),'utf8');
+ assert.match(css,/\.stat>strong\+small\{/);
+});
