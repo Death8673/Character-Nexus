@@ -1,6 +1,9 @@
 // In-app custom content: pure helpers for the dedicated local custom pack.
 // Nothing here touches the DOM or IndexedDB, so it can be unit-tested directly.
-import { normalizePack, AB } from './rules.mjs';
+import { normalizePack, AB, SKILLS, DAMAGE_TYPES, WEAPON_PROPERTIES, ARMOR_CATEGORIES } from './rules.mjs';
+export { DAMAGE_TYPES, WEAPON_PROPERTIES, ARMOR_CATEGORIES };
+export const ASI_CHOICE_PRESETS = [['', 'None'], ['2-1', '+2 / +1'], ['1-1-1', '+1 / +1 / +1'], ['2-1-or-1-1-1', '+2/+1 or +1/+1/+1'], ['1', '+1 to one ability']];
+export const WEAPON_ABILITIES = [['auto', 'Auto (STR melee / DEX ranged)'], ['finesse', 'Finesse (higher of STR / DEX)'], ['str', 'STR'], ['dex', 'DEX'], ['spell', 'Spellcasting ability']];
 
 export const CUSTOM_PACK_ID = 'local-custom-entries';
 export const CUSTOM_PACK_NAME = 'My custom content';
@@ -48,9 +51,11 @@ export function exportCustomPack(packs) {
 // Merge an enrich:true record onto the built-in record it extends.
 export function mergeEnrichment(prior, x) {
   const addsText = Array.isArray(x.details) && x.details.some((t) => clean(t));
-  const unlocks = !!x.builder || addsText;
+  const unlocks = !!x.builder || !!x.effects || addsText;
+  const effects = prior.effects || x.effects ? { ...(prior.effects || {}), ...(x.effects || {}) } : undefined;
   return {
     ...prior, ...x,
+    ...(effects ? { effects } : {}),
     approval: prior.approval === 'reference-only' && unlocks ? 'unverified' : prior.approval,
     referenceOnly: unlocks ? false : prior.referenceOnly,
     local: true, enrichedBy: 'custom',
@@ -98,6 +103,146 @@ export function casterLevels(type, cantrips = true) {
 
 const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
 
+
+const SKILL_KEYS = Object.keys(SKILLS);
+const intOrNull = (v) => {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isInteger(n) ? n : NaN;
+};
+
+// Normalize and validate optional mechanical effects. Returns { effects: object|null, errors: string[] }.
+export function buildEffects(raw, category) {
+  const errors = [];
+  if (!raw || typeof raw !== 'object' || category === 'spells') return { effects: null, errors };
+  const ef = {};
+
+  // Fixed ability bonuses
+  if (raw.abilityBonuses && typeof raw.abilityBonuses === 'object') {
+    const ab = {};
+    for (const a of AB) {
+      const n = intOrNull(raw.abilityBonuses[a]);
+      if (Number.isNaN(n)) errors.push(a.toUpperCase() + ' bonus must be a whole number.');
+      else if (n && (n < -10 || n > 10)) errors.push(a.toUpperCase() + ' bonus must be between -10 and +10.');
+      else if (n) ab[a] = n;
+    }
+    if (Object.keys(ab).length) ef.abilityBonuses = ab;
+  }
+
+  // Ability score floors (e.g. STR 19)
+  if (raw.abilityFloors && typeof raw.abilityFloors === 'object') {
+    const fl = {};
+    for (const a of AB) {
+      const n = intOrNull(raw.abilityFloors[a]);
+      if (Number.isNaN(n)) errors.push(a.toUpperCase() + ' floor must be a whole number.');
+      else if (n !== null && (n < 1 || n > 30)) errors.push(a.toUpperCase() + ' floor must be between 1 and 30.');
+      else if (n) fl[a] = n;
+    }
+    if (Object.keys(fl).length) ef.abilityFloors = fl;
+  }
+
+  // ASI choice preset
+  const asi = clean(raw.asiChoices);
+  if (asi) {
+    if (!['2-1', '1-1-1', '2-1-or-1-1-1', '1'].includes(asi)) errors.push('Invalid ASI choice preset.');
+    else ef.asiChoices = asi;
+  }
+
+  // Skill proficiencies, expertise, and skill choices
+  const sp = [...new Set((raw.skillProficiencies || []).filter((k) => SKILL_KEYS.includes(k)))];
+  if (sp.length) ef.skillProficiencies = sp;
+  const se = [...new Set((raw.skillExpertise || []).filter((k) => SKILL_KEYS.includes(k)))];
+  if (se.length) ef.skillExpertise = se;
+  if (raw.skillChoices && typeof raw.skillChoices === 'object') {
+    const cnt = intOrNull(raw.skillChoices.count);
+    if (Number.isNaN(cnt)) errors.push('Skill choice count must be a whole number.');
+    else if (cnt && (cnt < 1 || cnt > 6)) errors.push('Skill choice count must be between 1 and 6.');
+    else if (cnt) {
+      const from = [...new Set((raw.skillChoices.from || []).filter((k) => SKILL_KEYS.includes(k)))];
+      ef.skillChoices = from.length ? { count: cnt, from } : { count: cnt };
+    }
+  }
+
+  // Saving throw proficiencies & flat numeric bonuses
+  const sv = [...new Set((raw.saveProficiencies || []).filter((a) => AB.includes(a)))];
+  if (sv.length) ef.saveProficiencies = sv;
+  for (const [k, label, min, max] of [
+    ['saveBonus', 'Save bonus', -10, 10],
+    ['acBonus', 'AC bonus', -10, 20],
+    ['speedBonus', 'Speed bonus', -30, 120],
+    ['hpPerLevel', 'HP per level', -10, 20],
+    ['initiativeBonus', 'Initiative bonus', -10, 20],
+    ['darkvision', 'Darkvision', 0, 300],
+  ]) {
+    const n = intOrNull(raw[k]);
+    if (Number.isNaN(n)) errors.push(label + ' must be a whole number.');
+    else if (n !== null && (n < min || n > max)) errors.push(label + ' must be between ' + min + ' and ' + max + '.');
+    else if (n) ef[k] = n;
+  }
+
+  // Weapon automation (items)
+  if (category === 'items' && raw.weapon && typeof raw.weapon === 'object') {
+    const dmg = clean(raw.weapon.damage);
+    if (dmg) {
+      const w = { damage: dmg };
+      const dt = clean(raw.weapon.damageType).toLowerCase();
+      if (dt) w.damageType = dt;
+      const ab = clean(raw.weapon.ability) || 'auto';
+      if (!['auto', 'finesse', 'str', 'dex', 'spell'].includes(ab)) errors.push('Invalid weapon attack ability.');
+      else w.ability = ab;
+      const mb = intOrNull(raw.weapon.magicBonus);
+      if (Number.isNaN(mb)) errors.push('Weapon magic bonus must be a whole number.');
+      else if (mb !== null && (mb < -5 || mb > 10)) errors.push('Weapon magic bonus must be between -5 and +10.');
+      else if (mb) w.magicBonus = mb;
+      const props = [...new Set((raw.weapon.properties || []).filter((p) => WEAPON_PROPERTIES.includes(p)))];
+      if (props.length) w.properties = props;
+      const vd = clean(raw.weapon.versatileDamage);
+      if (vd) w.versatileDamage = vd;
+      if (raw.weapon.proficient === false) w.proficient = false;
+      else w.proficient = true;
+      ef.weapon = w;
+    }
+  }
+
+  // Armor / shield automation (items)
+  if (category === 'items' && raw.armor && typeof raw.armor === 'object') {
+    const cat = clean(raw.armor.category).toLowerCase();
+    if (cat) {
+      if (!ARMOR_CATEGORIES.includes(cat)) errors.push('Invalid armor category.');
+      else {
+        const ar = { category: cat };
+        const base = intOrNull(raw.armor.baseAC);
+        if (Number.isNaN(base)) errors.push('Armor base AC must be a whole number.');
+        else if (base !== null && (base < 0 || base > 30)) errors.push('Armor base AC must be between 0 and 30.');
+        else if (base !== null) ar.baseAC = base;
+        else ar.baseAC = cat === 'shield' ? 2 : cat === 'heavy' ? 16 : cat === 'medium' ? 14 : 11;
+        const md = intOrNull(raw.armor.maxDex);
+        if (Number.isNaN(md)) errors.push('Armor max DEX bonus must be a whole number.');
+        else if (md !== null && (md < 0 || md > 10)) errors.push('Armor max DEX bonus must be between 0 and 10.');
+        else if (md !== null) ar.maxDex = md;
+        const ab = intOrNull(raw.armor.acBonus);
+        if (Number.isNaN(ab)) errors.push('Armor magic bonus must be a whole number.');
+        else if (ab !== null && (ab < -5 || ab > 10)) errors.push('Armor magic bonus must be between -5 and +10.');
+        else if (ab) ar.acBonus = ab;
+        ef.armor = ar;
+      }
+    }
+  }
+
+  // Defenses
+  for (const k of ['resistances', 'immunities', 'vulnerabilities']) {
+    const list = [...new Set((raw[k] || []).map((v) => clean(v).toLowerCase()).filter(Boolean))];
+    if (list.length) ef[k] = list;
+  }
+  const ci = Array.isArray(raw.conditionImmunities)
+    ? raw.conditionImmunities
+    : String(raw.conditionImmunities || '').split(',').map((s) => s.trim().toLowerCase());
+  const ciClean = [...new Set(ci.map((s) => clean(s).toLowerCase()).filter(Boolean))];
+  if (ciClean.length) ef.conditionImmunities = ciClean;
+
+  return { effects: Object.keys(ef).length ? ef : null, errors };
+}
+
 // Build a pack record from editor form values. Returns {entry, errors}.
 // form: {mode:'new'|'edit'|'enrich', id, name, category, edition, source, rights, details, ...category fields}
 // ctx: {takenIds:Set, prior: existing record being enriched/edited (optional)}
@@ -113,7 +258,9 @@ export function buildCustomEntry(form, ctx = {}) {
   if (!['2014', '2024'].includes(edition) && !(enrich && edition === 'unknown')) errors.push('Choose the 2014 or 2024 edition.');
   if (!name) errors.push('Enter a name.');
   const details = splitDetails(form.details);
-  if (enrich && !details.length) errors.push('Add at least one line of rules text.');
+  const { effects, errors: effectErrors } = buildEffects(form.effects, category);
+  errors.push(...effectErrors);
+  if (enrich && !details.length && !effects) errors.push('Add at least one line of rules text or a mechanical effect.');
   const entry = {
     id: enrich && prior ? prior.id : mode === 'edit' && form.id ? form.id : uniqueCustomId(category, edition, name, ctx.takenIds || new Set()),
     name, category, edition,
@@ -194,6 +341,8 @@ export function buildCustomEntry(form, ctx = {}) {
     if (speed) entry.speed = speed;
   }
 
+  if (effects) entry.effects = effects;
+
   if (!errors.length) {
     try { normalizePack({ schema: 1, entries: [entry] }); } catch (e) { errors.push(e.message); }
   }
@@ -212,6 +361,7 @@ export function formFromRecord(r, mode) {
     duration: r.duration || '', components: r.components || '', ritual: !!r.ritual, concentration: !!r.concentration, classes: r.classes || [],
     itemType: r.itemType || '', rarity: r.rarity || '', attunement: !!r.attunement,
     featType: r.builder?.featType || '', repeatable: !!r.builder?.repeatable, speed: r.speed || '',
+    effects: r.effects ? structuredClone(r.effects) : {},
   };
   const p = r.builder?.prerequisites;
   if (p && !Array.isArray(p)) {

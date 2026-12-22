@@ -123,3 +123,19 @@ footer{max-width:1380px;border-top:1px solid #715739;text-align:center;padding:2
 .custom-id{margin:0;font-size:12px;overflow-wrap:anywhere}
 .custom-form .notice{margin:0}
 @media (max-width:600px){.custom-editor{width:calc(100vw - 12px);max-height:94vh}.custom-form{padding:14px;max-height:94vh}.custom-grid{grid-template-columns:1fr}.custom-editor-foot{flex-direction:column;align-items:stretch}.custom-editor-foot .row{justify-content:stretch}.custom-editor-foot .row button{flex:1}}
+
+/* Mechanical automation editor & character sheet displays */
+.custom-effects{border:1px solid #49375a;border-radius:8px;padding:10px 14px;background:#ffffff05}
+.custom-effects>summary{cursor:pointer;color:var(--gold);font-family:Georgia,serif;font-weight:600;list-style-position:outside}
+.custom-effects-body{display:grid;gap:12px;margin-top:12px}
+.custom-sub{border:1px solid #3c2b4d;border-radius:8px;padding:10px 12px;margin:0;display:grid;gap:10px;background:#ffffff03}
+.custom-sub[hidden]{display:none}
+.custom-sub legend{color:#e6c88e;font-size:.92rem;padding:0 6px}
+.custom-sub-more>summary{cursor:pointer;color:#e6c88e;font-size:.88rem}
+.custom-ab-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.equip-toggle{white-space:nowrap;margin-right:4px}
+.auto-weapons h4{margin:0 0 8px;color:var(--gold)}
+.auto-weapon-row{align-items:flex-start}
+.weapon-props{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.defense-facts{margin:0}
+@media (max-width:600px){.custom-ab-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
