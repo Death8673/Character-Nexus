@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {enrichClass} from '../class-enrichment.mjs';
 import {enrichCatalogueMetadata} from '../metadata.mjs';
 import {enrichBuilder} from '../builder-enrichment.mjs';
-import {mergeCatalogue,selectable,derived,newCharacter,validate} from '../rules.mjs';
+import {mergeCatalogue,selectable,derived,newCharacter,validate,normalizePack} from '../rules.mjs';
 import {creationState,spellEligible,subclassMatches} from '../creation.mjs';
 import {buildCells} from '../export.mjs';
 import {guideSummary} from '../guide-summaries.mjs';
@@ -44,3 +44,8 @@ test('Fey Touched filters level and school; grants spell independently of class 
 test('spell metadata and same-edition alias enrichment preserve approval',()=>{const a=find('spells','Alarm');assert.equal(a.ritual,true);assert.equal(a.castingTime,'1 minute');assert.equal(a.range,'30 feet');assert.equal(a.concentration,false);assert.equal(find('spells','Detect Magic','2024').ritual,true);const x=find('spells',"Leomund's Tiny Hut");assert.equal(x.canonicalName,'Tiny Hut');assert.ok(x.classes.includes('Wizard'));assert.equal(x.ritual,true);assert.ok(selectable(x,'2014'));});
 test('player option guide summaries are clean and cover the core classes and matched subclasses',()=>{const options=data.filter(r=>['classes','subclasses','races','backgrounds','feats'].includes(r.category));for(const r of options){const s=guideSummary(r);assert.ok(!/\ufffe/.test(s),r.name);assert.equal(s,s.trim(),r.name);}for(const [edition,names] of [['2014',['Barbarian','Bard','Cleric','Druid','Fighter','Monk','Paladin','Ranger','Rogue','Sorcerer','Warlock','Wizard']],['2024',['Barbarian','Bard','Cleric','Druid','Fighter','Monk','Paladin','Ranger','Rogue','Sorcerer','Warlock','Wizard']]])for(const n of names)assert.ok(guideSummary(find('classes',n,edition)),n+' '+edition);assert.ok(guideSummary(find('subclasses','Path of the Berserker')));assert.ok(guideSummary(find('races','Hill Dwarf')));assert.ok(guideSummary(find('races','Astral Elf')));assert.ok(guideSummary(find('backgrounds','Wildspacer')));assert.ok(options.filter(r=>guideSummary(r)).length>=796);for(const [n,f] of [['Acolyte','Magic Initiate (Cleric)'],['Criminal','Alert'],['Sage','Magic Initiate (Wizard)'],['Soldier','Savage Attacker']]){const d=find('backgrounds',n,'2024').details;assert.ok(d.includes('Origin feat: '+f),n);assert.ok(d.some(x=>x.startsWith('Ability scores: ')&&x.length>20),n);assert.ok(d.some(x=>x.startsWith('Equipment: Choose A or B')),n);}});
 test('player option rules text has no import artefacts',()=>{const options=data.filter(r=>['classes','subclasses','races','backgrounds','feats'].includes(r.category));const text=r=>JSON.stringify([r.details||[],(r.builder?.features||[]).map(f=>f.details||[])]);for(const r of options){const t=text(r);assert.ok(!/[A-Za-z]--[A-Za-z]/.test(t),r.name);assert.ok(!/[A-Za-z]{2}- (?!or |and )[a-z]/.test(t),r.name);}const g=find('feats','Grappler').details.join(' ');assert.match(g,/close-quarters grappling/);assert.doesNotMatch(g,/Attack Rolls|Grappled by/);});
+test('local packs can enrich unknown-edition reference items but not add unknown-edition records',()=>{
+ const base={id:'x:item',name:'Thing',category:'items',source:'Some Book',rights:'Private copy'};
+ assert.equal(normalizePack({schema:1,entries:[{...base,edition:'unknown',enrich:true,details:['Text']}]})[0].edition,'unknown');
+ assert.throws(()=>normalizePack({schema:1,entries:[{...base,edition:'unknown'}]}));
+});

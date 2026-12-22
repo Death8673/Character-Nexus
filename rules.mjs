@@ -115,7 +115,7 @@ export function normalizeCharacter(raw){if(!raw||raw.schema!==1||!['2014','2024'
  return c;
 }
 export function normalizePack(raw){if(raw?.schema!==1||!Array.isArray(raw.entries)||raw.entries.length>20000)throw Error('Expected Nexus pack schema 1.');
- const ids=new Set();return raw.entries.map(e=>{if(!e||typeof e.id!=='string'||!e.id||ids.has(e.id)||!['classes','subclasses','races','backgrounds','feats','spells','items'].includes(e.category)||typeof e.name!=='string'||!e.name.trim()||!['2014','2024'].includes(e.edition))throw Error('Invalid or duplicate pack record.');
+ const ids=new Set();return raw.entries.map(e=>{if(!e||typeof e.id!=='string'||!e.id||ids.has(e.id)||!['classes','subclasses','races','backgrounds','feats','spells','items'].includes(e.category)||typeof e.name!=='string'||!e.name.trim()||!(['2014','2024'].includes(e.edition)||(e.enrich===true&&e.edition==='unknown')))throw Error('Invalid or duplicate pack record.');
  ids.add(e.id);if(!e.source||!e.rights)throw Error('Every pack entry needs source and rights metadata.');
  if(e.details&&!Array.isArray(e.details))throw Error('Details must be an array.');
  if(e.category==='classes'&&(![6,8,10,12].includes(e.hitDie)||!Array.isArray(e.saves)||e.saves.some(a=>!AB.includes(a))))throw Error('Class requires hit die and saves.');
