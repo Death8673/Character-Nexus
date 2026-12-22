@@ -1,3 +1,4 @@
+import {wave40Legacy,wave40Revised} from './subclass-wave40.mjs';
 // Original concise summaries and level-gated builder grants. Rules not modelled
 // (combat actions, replacement choices, rest tracking) remain manual.
 const id=s=>s.toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
@@ -87,7 +88,8 @@ const revised={
 };
 export function enrichExtraSubclass(r){
  if(r.category!=='subclasses'||r.local||r.builder)return r;
- const a=(r.edition==='2024'?revised:legacy)[r.name];if(!a)return r;
+ if(r.edition==='2024'&&['Circle of the Warden','The Predator','Leyline Magic'].includes(r.name))r={...r,edition:'2014'};
+ const a=(r.edition==='2024'?revised[r.name]||wave40Revised[r.name]:legacy[r.name]||wave40Legacy[r.name]);if(!a)return r;
  const grants=a.sp||[],access=a.access||[];
- return {...r,details:['Level-by-level feature summary. '+(grants.length?'Additional spells are granted at the indicated class levels. ':'')+(access.length?'Expanded spell options are not automatically learned.':'')],builder:{partial:true,proficiencies:a.p||[],choices:a.choices||[],features:[...a.f.map(feature),...grants.map(([level,...names])=>feature([level,'Additional spells',names.join(', ')])),...access.map(([level,...names])=>feature([level,'Expanded spell list',names.join(', ')]))].sort((a,b)=>a.level-b.level),grantedSpells:grants,accessSpells:access}};
+ return {...r,details:['Level-by-level feature summary. '+(grants.length?'Additional spells are granted at the indicated class levels. ':'')+(access.length?'Expanded spell options are not automatically learned.':'')],builder:{partial:true,proficiencies:a.p||[],languages:a.languages||[],choices:a.choices||[],features:[...a.f.map(feature),...grants.map(([level,...names])=>feature([level,'Additional spells',names.join(', ')])),...access.map(([level,...names])=>feature([level,'Expanded spell list',names.join(', ')]))].sort((a,b)=>a.level-b.level),grantedSpells:grants,accessSpells:access}};
 }

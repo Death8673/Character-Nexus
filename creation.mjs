@@ -1,4 +1,4 @@
-import {classSpellMember,thirdCaster} from './spell-rules.mjs';
+import {classSpellMember,thirdCaster,profaneSoul,profaneMagic} from './spell-rules.mjs';
 // Deterministic creation choices: never mutate catalogue records or write grants into manual fields.
 const ABILITIES=['str','dex','con','int','wis','cha'];
 const skillKey=id=>id?.startsWith('skill-')?id.slice(6).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()):null;
@@ -20,7 +20,7 @@ export function creationState(c,data){
  c.classes.forEach((x,i)=>{let e=byId.get(x.id);source(e,'class:'+x.id,x.level,i>0);let sub=byId.get(x.subclass);if(subclassMatches(sub,e)&&x.level>=(e?.builder?.subclassLevel??(c.edition==='2024'?3:({Cleric:1,Druid:2,Sorcerer:1,Warlock:1,Wizard:2}[e?.name]||3))))source(sub,'subclass:'+sub.id,x.level);});
  // Official 2024 starting language rules (two additional standard languages).
  if(c.edition==='2024'){langs.push({id:'common',name:'Common'});groups.push({key:'standard-languages',label:'Additional languages',type:'language',choose:2,options:commonLanguages,source:'2024 character creation'});}
- for(const p of fixed){const k=skillKey(p.id);if(k){if(seen.has(p.id)&&c.edition==='2014'){const keys=['acrobatics','animal-handling','arcana','athletics','deception','history','insight','intimidation','investigation','medicine','nature','perception','performance','persuasion','religion','sleight-of-hand','stealth','survival'];const duplicates=groups.filter(g=>g.key.startsWith('replacement:')).length;groups.push({key:'replacement:'+duplicates,label:'Replace duplicate skill proficiency',source:'2014 character creation',type:'proficiency',choose:1,options:keys.map(id=>({id:'skill-'+id,name:id.replaceAll('-',' ')}))});}skills[k]=Math.max(skills[k]||0,1);}seen.add(p.id);seen.add('prof:'+profKey(p));}
+ for(const p of fixed){const k=skillKey(p.id);if(k){if(seen.has(p.id)&&c.edition==='2014'){const keys=['acrobatics','animal-handling','arcana','athletics','deception','history','insight','intimidation','investigation','medicine','nature','perception','performance','persuasion','religion','sleight-of-hand','stealth','survival'];const duplicates=groups.filter(g=>g.key.startsWith('replacement:')).length;groups.push({key:'replacement:'+duplicates,label:'Replace duplicate skill proficiency',source:'2014 character creation',type:'proficiency',choose:1,options:keys.map(id=>({id:'skill-'+id,name:id.replaceAll('-',' ')}))});}skills[k]=Math.max(skills[k]||0,p.expertise?2:1);}seen.add(p.id);seen.add('prof:'+profKey(p));}
  for(const l of langs)seen.add('language:'+l.id);
  // Heritage first so its fixed grants and nested choices are resolved before choosing skills.
  groups.sort((a,b)=>Number(b.type==='heritage')-Number(a.type==='heritage'));
@@ -42,11 +42,11 @@ export function creationState(c,data){
  }
  function resolveGroups(start){for(let i=start;i<groups.length;i++){
   let g=groups[i],values=uniq(choiceValues(c,g.key)),options=g.options||[],used=[];
-  let valid=options.filter(o=>!((g.type==='proficiency'&&(seen.has(o.id)||seen.has('prof:'+profKey(o))))||(g.type==='language'&&seen.has('language:'+o.id))||(['feature','option'].includes(g.type)&&seen.has('feature:'+o.id))||(g.type==='expertise'&&skills[o.id]!==1)||(g.type==='originfeat'&&!featEligible(byId.get(o.id),c,data,{bonuses,features,proficiencies:fixed}))||(g.type==='ability'&&Number(c.stats[o.id])+bonuses[o.id]+(o.bonus||1)>20)));
+  let valid=options.filter(o=>!((g.type==='proficiency'&&(seen.has(o.id)||seen.has('prof:'+profKey(o))))||(g.type==='language'&&seen.has('language:'+o.id))||(['feature','option'].includes(g.type)&&seen.has('feature:'+o.id))||(g.type==='expertise'&&skills[o.id]!==1)||(g.type==='skill-expertise'&&skills[skillKey(o.id)]===2)||(g.type==='originfeat'&&!featEligible(byId.get(o.id),c,data,{bonuses,features,proficiencies:fixed}))||(g.type==='ability'&&Number(c.stats[o.id])+bonuses[o.id]+(o.bonus||1)>20)));
   for(const v of values){if(used.length>=g.choose)break;let o=valid.find(o=>o.id===v);if(!o)continue;used.push(v);
-   if(g.type==='proficiency'){fixed.push(o);seen.add(o.id);seen.add('prof:'+profKey(o));let k=skillKey(o.id);if(k)skills[k]=Math.max(skills[k]||0,1);}
+   if(g.type==='proficiency'||g.type==='skill-expertise'){fixed.push(o);seen.add(o.id);seen.add('prof:'+profKey(o));let k=skillKey(o.id);if(k)skills[k]=Math.max(skills[k]||0,g.type==='skill-expertise'?2:1);}
    if(g.type==='language'){langs.push(o);seen.add('language:'+o.id);}
-   if(['feature','option'].includes(g.type)){seen.add('feature:'+o.id);if(o.feature)addFeature(o.feature,g.source,999);else addFeature({name:o.name,level:g.level||1,details:[]},g.source,999);}
+   if(['feature','option'].includes(g.type)){seen.add('feature:'+o.id);if(o.grantedSpells)grantedSpellNames.push(...o.grantedSpells);if(o.feature)addFeature(o.feature,g.source,999);else addFeature({name:o.name,level:g.level||1,details:[]},g.source,999);}
    if(g.type==='originfeat'){originFeats.push({name:o.name,note:g.source});applyFeat(byId.get(o.id),g.key+':'+o.id);}
    if(g.type==='ability'&&o.id in bonuses){bonuses[o.id]+=o.bonus||1;if(o.save)saveGrants.push(o.id);}if(g.type==='expertise')skills[o.id]=2;
    if(g.type==='asi')for(const [a,n] of Object.entries(o.bonuses||{}))if(a in bonuses)bonuses[a]+=n;
@@ -109,9 +109,10 @@ export function spellEligible(r,c,data){
   const found=data.find(x=>x.id===cl.subclass),sub=subclassMatches(found,e)&&cl.level>=(e.builder?.subclassLevel??(c.edition==='2024'?3:({Cleric:1,Druid:2,Sorcerer:1,Warlock:1,Wizard:2}[e.name]||3)))?found:null;
   const listed=(rows)=>rows?.some(([at,...names])=>cl.level>=at&&names.some(n=>normalized(n)===normalized(r.name)));
   if(listed(sub?.builder?.grantedSpells)||listed(e.builder?.grantedSpells))return true;
-  const third=thirdCaster(e,sub);
-  if(!listed(sub?.builder?.accessSpells)&&!classSpellMember(r,third?'Wizard':e.name,c.edition)&&!(c.edition==='2014'&&sub?.name==='Divine Soul'&&classSpellMember(r,'Cleric',c.edition)))return false;
+  const third=thirdCaster(e,sub),profane=profaneSoul(e,sub)?profaneMagic(cl.level):null;
+  if(!listed(sub?.builder?.accessSpells)&&!classSpellMember(r,third?'Wizard':profane?'Warlock':e.name,c.edition)&&!(c.edition==='2014'&&sub?.name==='Divine Soul'&&classSpellMember(r,'Cleric',c.edition)))return false;
   const sc=e.builder?.levels?.find(x=>x.level===cl.level)?.spellcasting;
+  if(profane)return r.level>=0&&r.level<=profane.slotLevel;
   if(third&&cl.level>=3)return r.level===0||r.level<=(cl.level>=19?4:cl.level>=13?3:cl.level>=7?2:1);
   if(sc){if(r.level===0)return (sc.cantrips_known||0)>0;if(e.name==='Warlock')return r.level<=Math.min(5,Math.ceil(cl.level/2))||(r.level>=6&&cl.level>=({6:11,7:13,8:15,9:17}[r.level]||99));return (sc['spell_slots_level_'+r.level]||0)>0;}
   if(e.name==='Artificer')return r.level===0||r.level<=Math.min(5,Math.floor((cl.level+3)/4));

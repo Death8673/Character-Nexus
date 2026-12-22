@@ -1,4 +1,4 @@
-import {spellBudget,spellBudgetErrors} from './spell-rules.mjs';
+import {spellBudget,spellBudgetErrors,profaneSoul,profaneMagic} from './spell-rules.mjs';
 import {portraitUrl,portraitData} from './portrait.mjs';
 import {creationState,effectiveStats,featEligible,subclassMatches,spellEligible} from './creation.mjs';
 export const AB=['str','dex','con','int','wis','cha'];
@@ -17,14 +17,16 @@ export function derived(c,data){
  const l=level(c),pb=proficiency(Math.max(1,l)),creation=creationState(c,data),stats=effectiveStats(c,creation),mods=Object.fromEntries(AB.map(a=>[a,mod(stats[a])])),skillProficiencies=Object.fromEntries(Object.keys(SKILLS).map(k=>[k,Math.max(c.skills[k]||0,c.guided?creation.skills[k]||0:0)]));
  const cls=c.classes.map(x=>classEntry(x,data));
  let hp=Number(c.hpBonus||0);c.classes.forEach((x,i)=>{let die=Number(cls[i]?.hitDie||0),n=Number(x.level);if(die&&n>0){const fixed=die/2+1;hp+=(i===0?Math.max(1,die+mods.con)+(n-1)*Math.max(1,fixed+mods.con):n*Math.max(1,fixed+mods.con));}});
- let full=0,half=0,artificer=0,third=0,pact=[0,0],spellClasses=0,halfContribution=0,thirdContribution=0,ordinary=[];
+ let full=0,half=0,artificer=0,third=0,pact=[0,0],pactPools=[],spellClasses=0,halfContribution=0,thirdContribution=0,ordinary=[];
  c.classes.forEach((x,i)=>{let name=cls[i]?.name?.toLowerCase(), n=Number(x.level),sub=data.find(d=>d.id===x.subclass)?.name?.toLowerCase()||'';
  if(['bard','cleric','druid','sorcerer','wizard'].includes(name)){full+=n;spellClasses++;ordinary.push(i);}
  if(['paladin','ranger'].includes(name)&&(c.edition==='2024'||n>=2)){half+=n;halfContribution+=c.edition==='2024'?Math.ceil(n/2):Math.floor(n/2);spellClasses++;ordinary.push(i);}
  if(name==='artificer'){artificer+=n;spellClasses++;ordinary.push(i);}
  if((name==='fighter'&&sub.includes('eldritch knight')||name==='rogue'&&sub.includes('arcane trickster'))&&n>=3){third+=n;thirdContribution+=Math.floor(n/3);spellClasses++;ordinary.push(i);}
- if(name==='warlock'){pact=[n===1?1:n<11?2:n<17?3:4,Math.min(5,Math.ceil(n/2))];}
+ if(name==='warlock'){pactPools.push({source:'Warlock',count:n===1?1:n<11?2:n<17?3:4,slotLevel:Math.min(5,Math.ceil(n/2))});}
+ if(profaneSoul(cls[i],data.find(d=>d.id===x.subclass))&&n>=3){const p=profaneMagic(n);if(p)pactPools.push({source:'Profane Soul',count:p.count,slotLevel:p.slotLevel});}
  });
+ if(pactPools.length===1)pact=[pactPools[0].count,pactPools[0].slotLevel];
  let caster=full+halfContribution+Math.ceil(artificer/2)+thirdContribution;
  let slots=slotsTable[Math.min(20,Math.max(0,caster))]||[];
  // Single-class paladin/ranger use their own ceil-half progression from level 2.
@@ -35,17 +37,19 @@ export function derived(c,data){
  const featNames=new Set(c.guided?[...creation.featApplications,...creation.originFeats.map(x=>x.name),...creation.selectedFeats.map(id=>data.find(e=>e.id===id)?.name)]:c.feats.map(id=>data.find(e=>e.id===id)?.name));
  if(featNames.has('Tough'))hp+=2*l;
  if(c.guided&&creation.features.some(f=>f.name==='Dwarven Toughness'))hp+=l;
- const race=data.find(e=>e.id===c.race),speed=(race?.builder?.speed??30)+(featNames.has('Mobile')?10:0);
+ const race=data.find(e=>e.id===c.race),speed=(race?.builder?.speed??30)+(featNames.has('Mobile')?10:0)+(c.guided&&creation.features.some(f=>f.name==='Stalker’s Prowess'||f.name==="Stalker's Prowess")?10:0);
  let unarmoredAC=10+mods.dex;
  if(c.guided){
   if(creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Barbarian'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.con);
   if(creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Monk'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.wis);
   if(creation.features.some(f=>f.name==='Natural Armor')&&race?.name?.includes('Tortle'))unarmoredAC=17;
+  if(creation.features.some(f=>f.name==='Genie’s Splendor'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.cha);
   if(creation.features.some(f=>f.name==='Integrated Protection'))unarmoredAC++;
  }
  let initiative=mods.dex+(featNames.has('Alert')?(c.edition==='2024'?pb:5):0);
  if(c.guided&&creation.features.some(f=>f.name==='Dread Ambusher'))initiative+=mods.wis;
  if(c.guided&&creation.features.some(f=>f.name==='Rakish Audacity'))initiative+=mods.cha;
+ if(c.guided&&creation.features.some(f=>['Temporal Awareness','Tactical Wit'].includes(f.name)))initiative+=mods.int;
  let saves=c.saveOverrides??[...new Set([...(cls[0]?.saves??[]),...(c.guided?creation.saveGrants:[])])];
  const key=s=>String(s).toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9]/g,'');
  const grantedSpells=[],unresolvedGrantedSpells=[];
@@ -53,8 +57,8 @@ export function derived(c,data){
  const budget=spellBudget(c,data,creation);
  const spellbook=[...c.spells.filter(s=>!grantedSpells.some(x=>key(s.name)===key(x.name))).map(s=>({...s,prepared:s.prepared||!!budget?.fixed||s.level===0})),...grantedSpells];
 
- let casting=c.castingAbility||cls.find(x=>x?.casting)?.casting||'';
- return {level:l,pb,mods,stats,creation,skillProficiencies,hp:Math.max(1,hp),ac:c.acOverride??unarmoredAC,speed,initiative,slots,pact,grantedSpells,unresolvedGrantedSpells,spellbook,spellBudget:budget,casting,spellDC:casting?8+pb+mods[casting]:0,spellAttack:casting?pb+mods[casting]:0,
+ let casting=c.castingAbility||cls.find(x=>x?.casting)?.casting||(pactPools.some(p=>p.source==='Profane Soul')?'int':'');
+ return {level:l,pb,mods,stats,creation,skillProficiencies,hp:Math.max(1,hp),ac:c.acOverride??unarmoredAC,speed,initiative,slots,pact,pactPools,grantedSpells,unresolvedGrantedSpells,spellbook,spellBudget:budget,casting,spellDC:casting?8+pb+mods[casting]:0,spellAttack:casting?pb+mods[casting]:0,
  skillMods:Object.fromEntries(Object.entries(SKILLS).map(([k,a])=>[k,mods[a]+pb*skillProficiencies[k]])),saves:Object.fromEntries(AB.map(a=>[a,mods[a]+(saves.includes(a)?pb:0)])),saveProficiencies:saves};
 }
 export function validate(c,data){
@@ -87,8 +91,8 @@ export function validate(c,data){
  if(!e)warnings.push('Unresolved option: '+id);
  else if(!selectable(e,c.edition))errors.push('Not permitted by content settings or selected edition: '+e.name);
  }
- const d=derived(c,data);errors.push(...spellBudgetErrors(d.spellBudget));if(c.guided&&!c.manualSpellAccess&&c.classes.length>1&&c.spells.length)warnings.push('Verify multiclass spells known/prepared separately for each class.');if(d.spellBudget?.arcanum)for(let l=6;l<=9;l++)if(c.spells.filter(s=>s.level===l).length>1)errors.push('Only one Mystic Arcanum at spell level '+l+'.');for(const name of d.unresolvedGrantedSpells)warnings.push('Granted spell needs catalogue record or approval: '+name);if(c.classes.some(x=>classEntry(x,data)?.name==='Blood Hunter'&&data.find(y=>y.id===x.subclass)?.name.includes('Profane Soul')))warnings.push('Profane Soul pact spells need manual slot overrides.');
- if(d.pact[0])warnings.push('Pact slots are separate; Avrae import needs manual pact counters or slot overrides.');
+ const d=derived(c,data);errors.push(...spellBudgetErrors(d.spellBudget));if(c.guided&&!c.manualSpellAccess&&c.classes.length>1&&c.spells.length)warnings.push('Verify multiclass spells known/prepared separately for each class.');if(d.spellBudget?.arcanum)for(let l=6;l<=9;l++)if(c.spells.filter(s=>s.level===l).length>1)errors.push('Only one Mystic Arcanum at spell level '+l+'.');for(const name of d.unresolvedGrantedSpells)warnings.push('Granted spell needs catalogue record or approval: '+name);if(d.pactPools.length>1)warnings.push('Warlock / Profane Soul multiclass: verify combined pact progression manually; individual class progressions shown separately.');
+ if(d.pactPools.length)warnings.push('Pact slots are separate; Avrae import needs manual pact counters or slot overrides.');
  if(c.classes.length>1&&new Set(c.classes.map(x=>classEntry(x,data)?.casting).filter(Boolean)).size>1)warnings.push('Avrae Google Sheets exports one default casting ability; verify individual spell overrides.');
  if(c.attacks.length>27)errors.push('Avrae export supports at most 27 attacks.');
  return {errors,warnings:[...new Set(warnings)]};
