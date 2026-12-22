@@ -58,3 +58,10 @@ test('manual roll entry splits on spaces or commas, and stat modifier/total stac
  const css=fs.readFileSync(new URL('style.css',root),'utf8');
  assert.match(css,/\.stat>strong\+small\{/);
 });
+test('printed character sheet uses real line breaks in Features, Spells and Inventory',()=>{
+ const app=fs.readFileSync(new URL('app.mjs',root),'utf8');
+ const fn=app.split('\n').find(l=>l.startsWith('function printCharacter'));assert.ok(fn);
+ const bs=String.fromCharCode(92);
+ assert.ok(!fn.includes(bs+bs+'n'),'printCharacter contains literal backslash-n');
+ assert.equal(fn.split("'"+bs+"n").length-1,4);
+});
