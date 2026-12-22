@@ -10,6 +10,7 @@ import {creationState,setCreationChoice,featEligible,spellEligible,subclassMatch
 import {categoryArt,categoryNames,displaySource,displayDetails,displayEdition,entryAvailability} from './presentation.mjs';
 import {AB,SKILLS,newCharacter,mergeCatalogue,selectable,sourceKey,isEnabled,derived,validate,normalizeCharacter,normalizePack,classEntry} from './rules.mjs';
 import {list,save,remove} from './storage.mjs';
+import {CUSTOM_PACK_ID,CATEGORIES,FEAT_TYPES,SPELL_SCHOOLS,ITEM_TYPES,RARITIES,CASTER_TYPES,combineCatalogue,customPackOf,customEntryFor,upsertCustom,removeCustom,exportCustomPack,buildCustomEntry,formFromRecord,isCustomId} from './custom-content.mjs';
 import {exportXlsx} from './export.mjs';
 const $=id=>document.getElementById(id);
 function el(tag,attrs={},...children){let n=document.createElement(tag);for(let [k,v] of Object.entries(attrs)){if(k.startsWith('on'))n.addEventListener(k.slice(2),v);else if(k==='class')n.className=v;else if(k==='checked')n.checked=v;else if(k==='value')n.value=v;else if(v!==null&&v!==undefined)n.setAttribute(k,v);}for(let c of children.flat(Infinity)){if(c!==null&&c!==undefined)n.append(c instanceof Node?c:document.createTextNode(String(c)));}return n;}
@@ -26,7 +27,7 @@ function show(id){for(let part of ['compendium','characters','data']){$(part).hi
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('offline-install').hidden=false;});$('offline-install').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;$('offline-install').hidden=true;}};
 function download(filename,blob){let url=URL.createObjectURL(blob),a=el('a',{href:url,download:filename});a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 const jsonDownload=(n,data)=>download(n,new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-function refreshData(){data=enrichCatalogueMetadata(mergeCatalogue([...base,...packs.flatMap(p=>p.entries)]).map(enrichClass).map(enrichBuilder)).map(e=>({...e,approval:Object.hasOwn(policy,e.id)?policy[e.id]:e.approval,disabled:!isEnabled(e,config)}));const options=[...new Map(data.map(e=>[sourceKey(e),displaySource(e.catalogSource||e.source).replace(/,\s*(pg\.|p\.|page)\s*.*$/i,'')+(sourceKey(e).endsWith('(2024)')&&!/2024/.test(e.catalogSource||e.source)?' (2024)':'')])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));let previous=$('source').value;$('source').replaceChildren(el('option',{value:''},'All sources'),el('option',{value:'local'},'Local packs'),...options.map(([k,n])=>el('option',{value:'book:'+k},n)));$('source').value=[...$('source').options].some(o=>o.value===previous)?previous:'';renderCompendium();}
+function refreshData(){data=enrichCatalogueMetadata(mergeCatalogue(combineCatalogue(base,packs)).map(enrichClass).map(enrichBuilder)).map(e=>({...e,approval:Object.hasOwn(policy,e.id)?policy[e.id]:e.approval,disabled:!isEnabled(e,config)}));const options=[...new Map(data.map(e=>[sourceKey(e),displaySource(e.catalogSource||e.source).replace(/,\s*(pg\.|p\.|page)\s*.*$/i,'')+(sourceKey(e).endsWith('(2024)')&&!/2024/.test(e.catalogSource||e.source)?' (2024)':'')])).entries()].sort((a,b)=>a[1].localeCompare(b[1]));let previous=$('source').value;$('source').replaceChildren(el('option',{value:''},'All sources'),el('option',{value:'local'},'Local packs'),...options.map(([k,n])=>el('option',{value:'book:'+k},n)));$('source').value=[...$('source').options].some(o=>o.value===previous)?previous:'';renderCompendium();}
 let activeEntry=null;
 function renderCompendium(){
  const counts=new Map();for(const r of data)if(!r.disabled)counts.set(r.category,(counts.get(r.category)||0)+1);
@@ -46,7 +47,8 @@ function showEntry(r){
  let nodes=[el('div',{class:'entry-heading'},el('img',{src:'./assets/'+categoryArt[r.category]+'.svg',alt:''}),el('div',{},el('h3',{},r.name),el('p',{class:'muted'},displaySource(r.catalogSource||r.source)+' · '+displayEdition(r.edition)+(r.rulesSource?' · Rules: '+r.rulesSource:'')),availability?el('span',{class:'flag'},availability):null)),el('img',{class:'ornate-divider',src:'./assets/divider.svg',alt:''}),...(r.classes?.length?[el('p',{},'Classes: '+r.classes.join(', '))]:[]),...details.filter(s=>!((r.hitDie!=null&&/^Hit die:/i.test(s))||(r.saves?.length&&/^Saving throws:/i.test(s))||(r.builder?.proficiencies&&/^Proficiencies:/i.test(s)))).map(s=>ruleParagraph(s))];
  nodes.push(recordCompleteness(r));if(r.builder?.choices?.length)nodes.push(entryChoices(r));const summary=guideSummary(r);if(summary)nodes.push(el('h4',{},'Player options guide'),el('p',{},summary));const facts=structuredDetails(r);if(facts.length)nodes.splice(2,0,el('dl',{class:'record-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)])));if(r.builder?.features?.length)nodes.push(featureLayout(r,details));if(r.category==='classes')nodes.push(relatedSubclasses(r));if(!details.length&&!r.builder?.features?.length&&!summary)nodes.push(el('p',{class:'muted'},'Rules text is not available for this entry.'));
  if(r.capturedVersions?.length||r.capturedItems?.length)nodes.push(el('details',{class:'versions'},el('summary',{},'Source versions'),...[...(r.capturedVersions||[]),...(r.capturedItems||[])].map(v=>el('p',{class:'muted'},displaySource(v.source)+' · '+displayEdition(v.edition)))));
- let actions=el('div',{class:'entry-actions'});if(r.recipe)actions.append(el('a',{href:'../'},'Open crafting handbook'));if(current&&selectable(r,current.edition)&&['spells','items','feats'].includes(r.category))actions.append(button('Add to '+current.name,()=>addRecord(r)));actions.append(button('Export entry template',()=>jsonDownload(r.name+'-entry.json',{schema:1,entries:[{...r,enrich:true,rights:'Specify your content rights here'}]})));actions.append(button('Disable this version',async()=>{await toggleConfig('disabledRecords',r.id,true);$('entry').replaceChildren(el('h3',{},'Record disabled'),el('p',{},'Restore it in Settings & backups.'));}));nodes.push(actions);$('entry').replaceChildren(...nodes);if(matchMedia('(max-width: 600px)').matches)$('entry').scrollIntoView({block:'start',behavior:'auto'});
+ let actions=el('div',{class:'entry-actions'});if(r.recipe)actions.append(el('a',{href:'../'},'Open crafting handbook'));if(current&&selectable(r,current.edition)&&['spells','items','feats'].includes(r.category))actions.append(button('Add to '+current.name,()=>addRecord(r)));actions.append(button('Export entry template',()=>jsonDownload(r.name+'-entry.json',{schema:1,entries:[{...r,enrich:true,rights:'Specify your content rights here'}]})));const mine=customEntryFor(packs,r.id);if(mine&&!mine.enrich){actions.append(button('Edit custom entry',()=>openCustomEditor({mode:'edit',record:mine})),button('Delete custom entry',()=>deleteCustomEntry(r.id,r.name)));}else if(mine){actions.append(button('Edit local rules',()=>openCustomEditor({mode:'enrich',record:r,stored:mine})),button('Revert local rules',()=>deleteCustomEntry(r.id,r.name,true)));}else if(!r.local){actions.append(button(r.referenceOnly||r.approval==='reference-only'?'Add rules text':'Add local rules',()=>openCustomEditor({mode:'enrich',record:r})));}
+ actions.append(button('Disable this version',async()=>{await toggleConfig('disabledRecords',r.id,true);$('entry').replaceChildren(el('h3',{},'Record disabled'),el('p',{},'Restore it in Settings & backups.'));}));nodes.push(actions);$('entry').replaceChildren(...nodes);if(matchMedia('(max-width: 600px)').matches)$('entry').scrollIntoView({block:'start',behavior:'auto'});
 }
 
 async function persist({render=true}={}){if(!current)return;const target=current;target.updatedAt=Date.now();const snapshot=structuredClone(target);try{await save('characters',snapshot);let i=chars.findIndex(x=>x.id===target.id);if(i<0)chars.push(target);else chars[i]=target;status('Saved locally · '+new Date().toLocaleTimeString());if(render)renderVault();}catch(e){status('Save failed — export a backup: '+e.message);}}
@@ -107,7 +109,7 @@ function renderControls(){
  $('disabled-records').replaceChildren(...config.disabledRecords.map(id=>el('div',{class:'item-line'},el('span',{class:'grow'},data.find(e=>e.id===id)?.name||id),button('Restore',()=>toggleConfig('disabledRecords',id,false)))));
  $('config-summary').textContent=config.disabledSources.length+' sources, '+config.disabledRecords.length+' individual records and '+config.disabledEditions.length+' editions disabled on this device.';
 }
-function renderData(){renderControls();const rows=Object.entries(coverage(data)).sort(([a],[b])=>a.localeCompare(b));$('coverage-report').replaceChildren(el('p',{},'Rules-source coverage is not a guarantee of complete mechanics. Reference entries require source review.'),el('table',{},el('thead',{},el('tr',{},...['Edition / category','Entries','Rules source','Builder data','Partial descriptions','Index only'].map(x=>el('th',{},x)))),el('tbody',{},...rows.map(([k,v])=>el('tr',{},...([k,v.total,v.rules,v.builder,v.partial,v.reference].map(x=>el('td',{},String(x))))))))); $('pack-list').replaceChildren(...packs.map(p=>el('div',{class:'item-line'},el('span',{class:'grow'},p.name+' · '+p.entries.length+' entries'),button('Remove local pack',async()=>{if(confirm('Remove this pack? Referenced options may become unresolved.')){await remove('packs',p.id);packs=packs.filter(x=>x.id!==p.id);refreshData();renderData();}}))));$('policy-status').textContent=Object.keys(policy).length+' custom permissions.';}
+function renderData(){renderControls();const rows=Object.entries(coverage(data)).sort(([a],[b])=>a.localeCompare(b));$('coverage-report').replaceChildren(el('p',{},'Rules-source coverage is not a guarantee of complete mechanics. Reference entries require source review.'),el('table',{},el('thead',{},el('tr',{},...['Edition / category','Entries','Rules source','Builder data','Partial descriptions','Index only'].map(x=>el('th',{},x)))),el('tbody',{},...rows.map(([k,v])=>el('tr',{},...([k,v.total,v.rules,v.builder,v.partial,v.reference].map(x=>el('td',{},String(x))))))))); $('pack-list').replaceChildren(...packs.map(p=>el('div',{class:'item-line'},el('span',{class:'grow'},p.name+' · '+p.entries.length+' entries'+(p.id===CUSTOM_PACK_ID?' · created in the app':'')),button('Remove local pack',async()=>{if(confirm('Remove this pack? Referenced options may become unresolved.')){await remove('packs',p.id);packs=packs.filter(x=>x.id!==p.id);refreshData();renderData();}}))));$('policy-status').textContent=Object.keys(policy).length+' custom permissions.';}
 async function fileRead(e,fn){try{let f=e.target.files[0];if(!f)return;if(f.size>15e6)throw Error('File exceeds 15 MB.');await fn(JSON.parse(await f.text()),f.name);status('Import complete.');}catch(err){status('Import failed: '+err.message);}finally{e.target.value='';}}
 $('pack-template').onclick=()=>jsonDownload('nexus-pack-template.json',{schema:1,entries:[{id:'local:example:feat',name:'Example feat',category:'feats',edition:'2014',source:'My original homebrew',rights:'Author-owned',details:['Replace this sample with your own content.'],builder:{featType:'general',prerequisites:[]}}]});
 $('policy-template').onclick=()=>jsonDownload('nexus-policy-template.json',{schema:1,decisions:{'srd:classes:fighter':'allowed'}});
@@ -119,6 +121,175 @@ $('persist').onclick=async()=>{try{status(await navigator.storage.persist()?'Per
 $('query').oninput=$('source').onchange=$('spell-filter').onchange=$('edition-filter').onchange=()=>{limit=40;renderCompendium();};$('more').onclick=()=>{limit+=40;renderCompendium();};
 $('open-compendium').onclick=()=>show('compendium');$('open-characters').onclick=()=>show('characters');$('open-data').onclick=()=>show('data');$('new-char').onclick=create;$('source-control-search').oninput=renderControls;$('config-export').onclick=()=>jsonDownload('nexus-content-config.json',{schema:1,config});$('config-file').onchange=e=>fileRead(e,async raw=>{if(raw?.schema!==1||!raw.config||!['disabledEditions','disabledSources','disabledRecords'].every(k=>Array.isArray(raw.config[k])&&raw.config[k].every(x=>typeof x==='string')))throw Error('Invalid content config.');config=raw.config;await save('settings',{id:'content-config',config});refreshData();renderData();});
 for(let i=0;i<10;i++)$('spell-filter').append(el('option',{value:i},i===0?'Cantrips':'Level '+i));
+// ---- In-app custom content editor ----
+let customDialog=null,customForm=null;
+const AB_NAMES={str:'STR',dex:'DEX',con:'CON',int:'INT',wis:'WIS',cha:'CHA'};
+function field(text,node,cls=''){return el('label',{class:'custom-field '+cls},text,node);}
+function checks(name,opts,selected,attrs={}){return el('div',{class:'custom-checks',role:'group',...attrs},opts.map(([v,n])=>el('label',{class:'custom-check'},el('input',{type:'checkbox',name,'value':v,checked:selected.includes(v)}),n)));}
+function ensureCustomDialog(){
+ if(customDialog)return;
+ customDialog=el('dialog',{id:'custom-editor',class:'custom-editor','aria-labelledby':'custom-editor-title'});
+ document.body.append(customDialog);
+ customDialog.addEventListener('click',e=>{if(e.target===customDialog)customDialog.close();});
+}
+function openCustomEditor({mode='new',record=null,stored=null,category:cat=category}={}){
+ ensureCustomDialog();
+ const enrich=mode==='enrich';
+ const seed=mode==='edit'?record:enrich?(stored||record):null;
+ const stubOnly=enrich&&!stored&&(record.referenceOnly||record.approval==='reference-only'||!(record.details||[]).some(t=>!isReferenceText(t)));
+ const f=seed?formFromRecord(enrich&&!stored?{...record,details:stubOnly?[]:displayDetails(record)}:seed,mode):{mode:'new',category:CATEGORIES.includes(cat)?cat:'feats',edition:['2014','2024'].includes($('edition-filter').value)?$('edition-filter').value:(current?.edition||'2014'),source:'Custom homebrew',rights:'Author-owned',details:'',hitDie:8,saves:[],classes:[]};
+ if(enrich&&stored)Object.assign(f,formFromRecord(stored,'edit'),{mode:'enrich',details:(stored.details||[]).join('\n')});
+ f.mode=mode;
+ const locked=enrich;
+ const lockAttrs=locked?{disabled:'',readonly:''}:{};
+ const form=el('form',{class:'custom-form',novalidate:''});
+ const head=el('div',{class:'custom-editor-head'},el('h3',{id:'custom-editor-title'},mode==='new'?'Add custom entry':mode==='edit'?'Edit custom entry':stored?'Edit local rules':record.referenceOnly||record.approval==='reference-only'?'Add rules text':'Add local rules'),button('✕',()=>customDialog.close(),{'aria-label':'Close','class':'custom-close'}));
+ const name=el('input',{type:'text',name:'name',value:f.name||'',maxlength:'160',required:'',...lockAttrs});
+ const categorySel=select(CATEGORIES.map(c=>[c,categoryNames[c]]),f.category,()=>syncCategory());
+ categorySel.name='category';if(locked)categorySel.disabled=true;
+ const editionOpts=[['2014','2014'],['2024','2024']];if(f.edition==='unknown')editionOpts.push(['unknown','Edition unconfirmed']);
+ const editionSel=select(editionOpts,f.edition,()=>{refreshParents();refreshSpellClasses();});
+ editionSel.name='edition';if(locked)editionSel.disabled=true;
+ const source=el('input',{type:'text',name:'source',value:f.source||'Custom homebrew',maxlength:'120'});
+ const rights=el('input',{type:'text',name:'rights',value:f.rights||'Author-owned',maxlength:'120'});
+ const details=el('textarea',{name:'details',rows:'8',placeholder:'Paste or write the rules and description. Each line becomes its own paragraph.'});
+ details.value=f.details||'';
+ const common=el('div',{class:'custom-grid'},field('Name',name),field('Category',categorySel),field('Edition',editionSel),field('Source',source),field('Rights',rights));
+ // Classes
+ const hitDie=select([['6','d6'],['8','d8'],['10','d10'],['12','d12']],String(f.hitDie||8),()=>{});hitDie.name='hitDie';
+ const saves=checks('saves',AB.map(a=>[a,AB_NAMES[a]]),f.saves||[]);
+ const casterType=select(CASTER_TYPES,f.casterType||'',()=>syncCaster());casterType.name='casterType';
+ const casting=select([['','Choose ability'],...AB.map(a=>[a,AB_NAMES[a]])],f.casting||'',()=>{});casting.name='casting';
+ const cantrips=el('input',{type:'checkbox',name:'cantrips',checked:f.cantrips!==false});
+ const casterFields=el('div',{class:'custom-grid'},field('Spellcasting ability',casting),el('label',{class:'custom-check'},cantrips,'Has cantrips'));
+ const classSection=el('fieldset',{class:'custom-section','data-for':'classes'},el('legend',{},'Class rules'),el('div',{class:'custom-grid'},field('Hit die',hitDie),field('Saving throws (choose two)',saves),field('Spellcasting',casterType)),casterFields,el('p',{class:'muted'},'Spellcasting adds the standard spell-slot progression for the chosen caster type, so spell lists and slot checks work in the builder. Leave it off for non-casters.'));
+ // Subclasses
+ const parentSel=el('select',{name:'parentChoice'});
+ const parentText=el('input',{type:'text',name:'parentText',placeholder:'Or type a class name or ID',value:''});
+ const subclassSection=el('fieldset',{class:'custom-section','data-for':'subclasses'},el('legend',{},'Subclass'),el('div',{class:'custom-grid'},field('Parent class',parentSel),field('Parent class (free text)',parentText)),el('p',{class:'muted'},'The subclass appears under this class in the Character Builder automatically.'));
+ function refreshParents(){
+  const ed=editionSel.value;
+  const classes=data.filter(x=>x.category==='classes'&&(x.edition===ed||ed==='unknown')).sort((a,b)=>a.name.localeCompare(b.name));
+  parentSel.replaceChildren(el('option',{value:''},'Choose a class…'),...classes.map(c=>el('option',{value:c.id},c.name+' · '+displayEdition(c.edition)+(c.local?' · local':''))));
+  const p=f.parent||'';
+  if(p&&classes.some(c=>c.id===p)){parentSel.value=p;parentText.value='';}
+  else if(p){const byName=classes.find(c=>c.name.toLowerCase()===p.toLowerCase());if(byName){parentSel.value=byName.id;parentText.value='';}else{parentSel.value='';parentText.value=p;}}
+ }
+ parentText.addEventListener('input',()=>{if(parentText.value.trim())parentSel.value='';});
+ parentSel.addEventListener('change',()=>{if(parentSel.value)parentText.value='';});
+ // Spells
+ const spellLevel=select(Array.from({length:10},(_,i)=>[String(i),i===0?'Cantrip':'Level '+i]),String(f.level??0),()=>{});spellLevel.name='level';
+ const schoolOpts=[['', 'Not specified'],...SPELL_SCHOOLS.map(s=>[s,s])];if(f.school&&!SPELL_SCHOOLS.includes(f.school))schoolOpts.push([f.school,f.school]);
+ const school=select(schoolOpts,f.school||'',()=>{});school.name='school';
+ const txt=(n,v,ph='')=>el('input',{type:'text',name:n,value:v||'',placeholder:ph,maxlength:'160'});
+ const castingTime=txt('castingTime',f.castingTime,'e.g. 1 action'),range=txt('range',f.range,'e.g. 60 feet'),duration=txt('duration',f.duration,'e.g. Instantaneous'),components=txt('components',f.components,'e.g. V, S, M');
+ const ritual=el('input',{type:'checkbox',name:'ritual',checked:!!f.ritual}),concentration=el('input',{type:'checkbox',name:'concentration',checked:!!f.concentration});
+ const spellClasses=el('div',{class:'custom-checks',role:'group','aria-label':'Classes that can cast this spell'});
+ function refreshSpellClasses(){
+  const ed=editionSel.value;
+  const names=[...new Set(data.filter(x=>x.category==='classes'&&(x.edition===ed||ed==='unknown')).map(x=>x.name))].sort((a,b)=>a.localeCompare(b));
+  for(const n of f.classes||[])if(!names.includes(n))names.push(n);
+  const chosen=[...spellClasses.querySelectorAll('input:checked')].map(i=>i.value);
+  const selected=chosen.length?chosen:(f.classes||[]);
+  spellClasses.replaceChildren(...names.map(n=>el('label',{class:'custom-check'},el('input',{type:'checkbox',name:'classes',value:n,checked:selected.includes(n)}),n)));
+ }
+ const spellSection=el('fieldset',{class:'custom-section','data-for':'spells'},el('legend',{},'Spell'),el('div',{class:'custom-grid'},field('Level',spellLevel),field('School',school),field('Casting time',castingTime),field('Range',range),field('Duration',duration),field('Components',components),el('label',{class:'custom-check'},ritual,'Ritual'),el('label',{class:'custom-check'},concentration,'Concentration')),field('Classes that can cast it',spellClasses));
+ // Items
+ const typeOpts=[['', 'Not specified'],...ITEM_TYPES.map(s=>[s,s])];if(f.itemType&&!ITEM_TYPES.includes(f.itemType))typeOpts.push([f.itemType,f.itemType]);
+ const itemType=select(typeOpts,f.itemType||'',()=>{});itemType.name='itemType';
+ const rarityOpts=[['', 'Not specified'],...RARITIES.map(s=>[s,s])];if(f.rarity&&!RARITIES.includes(f.rarity))rarityOpts.push([f.rarity,f.rarity]);
+ const rarity=select(rarityOpts,f.rarity||'',()=>{});rarity.name='rarity';
+ const attunement=el('input',{type:'checkbox',name:'attunement',checked:!!f.attunement});
+ const itemSection=el('fieldset',{class:'custom-section','data-for':'items'},el('legend',{},'Item'),el('div',{class:'custom-grid'},field('Item type',itemType),field('Rarity',rarity),el('label',{class:'custom-check'},attunement,'Requires attunement')));
+ // Feats
+ const featType=select([['','Not specified'],...FEAT_TYPES.map(t=>[t,t.replace('-',' ').replace(/^./,c=>c.toUpperCase())])],f.featType||'',()=>{});featType.name='featType';
+ const minLevel=el('input',{type:'number',name:'minLevel',min:'1',max:'20',value:f.minLevel||''});
+ const prereqAbility=select([['','None'],...AB.map(a=>[a,AB_NAMES[a]])],f.prereqAbility||'',()=>{});prereqAbility.name='prereqAbility';
+ const prereqScore=el('input',{type:'number',name:'prereqScore',min:'1',max:'30',value:f.prereqScore||'',placeholder:'e.g. 13'});
+ const prereqFeature=txt('prereqFeature',f.prereqFeature,'e.g. Spellcasting');
+ const prereqSpellcasting=el('input',{type:'checkbox',name:'prereqSpellcasting',checked:!!f.prereqSpellcasting});
+ const repeatable=el('input',{type:'checkbox',name:'repeatable',checked:!!f.repeatable});
+ const featSection=el('fieldset',{class:'custom-section','data-for':'feats'},el('legend',{},'Feat'),el('div',{class:'custom-grid'},field('Feat type',featType),field('Minimum level',minLevel),field('Ability prerequisite',prereqAbility),field('Minimum ability score',prereqScore),field('Required feature (name)',prereqFeature),el('label',{class:'custom-check'},prereqSpellcasting,'Requires spellcasting'),el('label',{class:'custom-check'},repeatable,'Repeatable')),el('p',{class:'muted'},'In 2024, advancement choices offer origin and general feats (epic boons at level 19). Prerequisites are checked automatically.'));
+ // Species
+ const speed=el('input',{type:'number',name:'speed',min:'0',max:'200',value:f.speed||'',placeholder:'e.g. 30'});
+ const raceSection=el('fieldset',{class:'custom-section','data-for':'races'},el('legend',{},'Species (optional)'),field('Speed (feet)',speed));
+ const bgSection=el('fieldset',{class:'custom-section','data-for':'backgrounds'},el('p',{class:'muted'},'Backgrounds use the name, source and rules text above. Skill, tool and feat grants can be chosen manually on the character sheet.'));
+ const errors=el('div',{class:'custom-errors',role:'alert',hidden:''});
+ const idNote=el('p',{class:'muted custom-id'});
+ const saveBtn=el('button',{type:'submit',class:'custom-save'},'Save to my custom content');
+ const foot=el('div',{class:'custom-editor-foot'},idNote,el('div',{class:'row'},enrich&&stored?button('Revert local rules',async()=>{customDialog.close();await deleteCustomEntry(record.id,record.name,true);}):null,mode==='edit'?button('Delete',async()=>{customDialog.close();await deleteCustomEntry(record.id,record.name);}):null,button('Cancel',()=>customDialog.close()),saveBtn));
+ const lockNote=locked?el('p',{class:'notice'},'This adds your own rules text to the built-in entry “'+record.name+'”. Its name, category and edition stay fixed so the text attaches to the right entry. Saved only on this device.'):null;
+ form.append(head,...[lockNote].filter(Boolean),common,classSection,subclassSection,spellSection,itemSection,featSection,raceSection,bgSection,field('Rules & description',details,'custom-details'),errors,foot);
+ function syncCaster(){casterFields.hidden=!casterType.value;}
+ function syncCategory(){
+  const c=categorySel.value;
+  for(const s of form.querySelectorAll('.custom-section'))s.hidden=s.dataset.for!==c;
+  if(c==='subclasses')refreshParents();
+  if(c==='spells')refreshSpellClasses();
+  idNote.textContent=mode==='new'?'A unique ID is created automatically when you save.':locked?'Entry ID: '+record.id:'ID: '+(record?.id||'');
+ }
+ syncCaster();refreshParents();refreshSpellClasses();syncCategory();
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();
+  const val=n=>form.elements[n]?.value??'';
+  const checked=n=>[...form.querySelectorAll('input[name="'+n+'"]:checked')].map(i=>i.value);
+  const values={mode,id:record?.id,name:val('name'),category:categorySel.value,edition:editionSel.value,source:val('source'),rights:val('rights'),details:details.value,
+   hitDie:hitDie.value,saves:checked('saves'),casterType:casterType.value,casting:casting.value,cantrips:cantrips.checked,
+   parent:parentText.value.trim()||parentSel.value,
+   level:Number(spellLevel.value),school:school.value,castingTime:castingTime.value,range:range.value,duration:duration.value,components:components.value,ritual:ritual.checked,concentration:concentration.checked,classes:checked('classes'),
+   itemType:itemType.value,rarity:rarity.value,attunement:attunement.checked,
+   featType:featType.value,minLevel:minLevel.value,prereqAbility:prereqAbility.value,prereqScore:prereqScore.value,prereqFeature:prereqFeature.value,prereqSpellcasting:prereqSpellcasting.checked,repeatable:repeatable.checked,
+   speed:speed.value};
+  const pack=customPackOf(packs);
+  const takenIds=new Set([...data.map(x=>x.id),...packs.flatMap(p=>p.entries.map(x=>x.id))]);
+  if(mode==='edit')takenIds.delete(record.id);
+  const prior=enrich?record:mode==='edit'?record:null;
+  const {entry,errors:errs}=buildCustomEntry(values,{takenIds,prior});
+  if(mode==='new'){
+   const clash=data.find(x=>x.category===entry.category&&x.edition===entry.edition&&x.name.toLowerCase()===entry.name.toLowerCase()&&!isCustomId(x.id));
+   if(clash&&!clash.local)errs.push('A built-in entry named “'+clash.name+'” already exists in this category and edition. Open it in the Compendium and use “'+(clash.referenceOnly||clash.approval==='reference-only'?'Add rules text':'Add local rules')+'” to add your text to it, or choose a different name.');
+  }
+  if(errs.length){errors.replaceChildren(el('strong',{},'Please fix:'),el('ul',{},...errs.map(m=>el('li',{},m))));errors.hidden=false;errors.scrollIntoView({block:'nearest'});return;}
+  errors.hidden=true;
+  try{
+   const next=upsertCustom(packs,normalizePack({schema:1,entries:[entry]})[0]);
+   await save('packs',customPackOf(next));
+   packs=next;refreshData();
+   if(!$('data').hidden)renderData();
+   if(!$('characters').hidden)renderVault();
+   customDialog.close();
+   if(!$('compendium').hidden){const saved=data.find(x=>x.id===entry.id);if(saved){if(saved.category!==category){category=saved.category;limit=40;renderCompendium();}showEntry(saved);}}
+   status((enrich?(stored?'Updated local rules for ':'Added rules text to '):mode==='edit'?'Updated custom entry ':'Added custom entry ')+'“'+entry.name+'” · saved in My custom content on this device.');
+  }catch(err){errors.replaceChildren('Could not save: '+err.message);errors.hidden=false;}
+ });
+ customDialog.replaceChildren(form);
+ customForm=form;
+ customDialog.showModal();
+ name.focus();
+}
+async function deleteCustomEntry(id,name,revert=false){
+ if(!confirm(revert?'Remove your local rules for “'+name+'”? The built-in entry returns to its original state.':'Delete the custom entry “'+name+'”? Characters using it may show it as unresolved.'))return;
+ try{
+  const next=removeCustom(packs,id),pack=customPackOf(next);
+  if(pack)await save('packs',pack);else await remove('packs',CUSTOM_PACK_ID);
+  packs=next;refreshData();
+  if(!$('data').hidden)renderData();
+  if(!$('characters').hidden)renderVault();
+  const again=data.find(x=>x.id===id);
+  if(!$('compendium').hidden){if(again)showEntry(again);else{activeEntry=null;$('entry').replaceChildren(el('h3',{},'Select an entry'));}}
+  status(revert?'Removed local rules for “'+name+'”.':'Deleted custom entry “'+name+'”.');
+ }catch(err){status('Could not update custom content: '+err.message);}
+}
+$('custom-add-compendium').onclick=()=>openCustomEditor({mode:'new'});
+$('custom-add-settings').onclick=()=>openCustomEditor({mode:'new',category:'feats'});
+$('custom-export').onclick=()=>{
+ const pack=customPackOf(packs);
+ if(!pack||!pack.entries.length){status('No custom content yet. Use “+ Add custom entry” or “Add rules text” on a Compendium entry.');return;}
+ const out=exportCustomPack(packs);
+ try{normalizePack(out);}catch(err){status('Custom content export failed validation: '+err.message);return;}
+ jsonDownload('nexus-my-custom-content.json',out);
+ status('Exported '+out.entries.length+' custom entr'+(out.entries.length===1?'y':'ies')+'.');
+};
 async function start(){try{let m=await (await fetch('./data/manifest.json')).json();base=mergeCatalogue((await Promise.all(m.files.map(async path=>{let r=await fetch(path);if(!r.ok)throw Error('Catalog load failed: '+path);return r.json();}))).flat());[chars,packs]=await Promise.all([list('characters'),list('packs')]);let settings=await list('settings');policy=settings.find(x=>x.id==='policy')?.decisions||{};config=settings.find(x=>x.id==='content-config')?.config||config;current=chars[0]||null;refreshData();status(data.length+' compendium entries · '+chars.length+' local characters');if('serviceWorker'in navigator){try{await navigator.serviceWorker.register('./sw.js');navigator.serviceWorker.ready.then(()=>status('Offline cache ready · '+data.length+' entries · local character storage'));}catch(e){status('Nexus loaded, offline installation unavailable: '+e.message);}}}catch(e){status('Nexus could not initialize: '+e.message);}}
 show('compendium');start();
 
