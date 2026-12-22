@@ -12,6 +12,7 @@ import {AB,SKILLS,DAMAGE_TYPES,WEAPON_PROPERTIES,ARMOR_CATEGORIES,itemDefaultEqu
 import {list,save,remove} from './storage.mjs';
 import {CUSTOM_PACK_ID,CATEGORIES,FEAT_TYPES,SPELL_SCHOOLS,ITEM_TYPES,RARITIES,CASTER_TYPES,ASI_CHOICE_PRESETS,WEAPON_ABILITIES,combineCatalogue,customPackOf,customEntryFor,upsertCustom,removeCustom,exportCustomPack,buildCustomEntry,formFromRecord,isCustomId} from './custom-content.mjs';
 import {exportXlsx} from './export.mjs';
+import {COMBAT_TOGGLES,applyShortRest,applyLongRest,sanitizeUsedSlots,sanitizeUsedHitDice,sanitizeUsedResources,sanitizeActiveToggles} from './combat.mjs';
 const $=id=>document.getElementById(id);
 function el(tag,attrs={},...children){let n=document.createElement(tag);for(let [k,v] of Object.entries(attrs)){if(k.startsWith('on'))n.addEventListener(k.slice(2),v);else if(k==='class')n.className=v;else if(k==='checked')n.checked=v;else if(k==='value')n.value=v;else if(v!==null&&v!==undefined)n.setAttribute(k,v);}for(let c of children.flat(Infinity)){if(c!==null&&c!==undefined)n.append(c instanceof Node?c:document.createTextNode(String(c)));}return n;}
 const button=(label,fn,attrs={})=>el('button',{type:'button',onclick:fn,...attrs},label);
@@ -22,6 +23,7 @@ const sign=n=>n>=0?'+'+n:String(n);
 const title=s=>s.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/^./,x=>x.toUpperCase());
 const groups=['classes','subclasses','feats','backgrounds','races','spells','items'];
 let base=[],data=[],packs=[],policy={},config={disabledEditions:[],disabledSources:[],disabledRecords:[]},chars=[],current=null,category='classes',limit=40,tab='Overview',installPrompt;
+let lastRestMsg='';
 const status=(s)=>{$('status').textContent=s;};
 function show(id){for(let part of ['compendium','characters','data']){$(part).hidden=part!==id;$('open-'+part).setAttribute('aria-pressed',part===id);}if(id==='characters')renderVault();if(id==='data')renderData();}
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('offline-install').hidden=false;});$('offline-install').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;$('offline-install').hidden=true;}};
@@ -57,12 +59,12 @@ async function create(){let edition=$('new-edition').value;let first=data.find(x
 const options=cat=>data.filter(x=>x.category===cat&&selectable(x,current?.edition||'2014')&&(!current?.guided||cat!=='spells'||current.manualSpellAccess||spellEligible(x,current,data))&&(!current?.guided||cat!=='feats'||featEligible(x,current,data))).sort((a,b)=>a.name.localeCompare(b.name)).map(x=>[x.id,x.name+(x.local?' · local':'')+(x.builder?'':' · manual')]);
 const withCurrent=(opts,id)=>id&&!opts.some(x=>x[0]===id)?[[id,'Unresolved / denied: '+id],...opts]:opts;
 const selection=(cat,value,fn,empty='Choose…')=>select([['',empty],...withCurrent(options(cat),value)],value,fn);
-function renderVault(){ $('char-list').replaceChildren(...chars.map(c=>button(el('span',{class:'vault-char'},portraitThumb(c),el('span',{},c.name+' · '+c.edition)),()=>{current=c;tab='Overview';renderVault();},{'aria-pressed':current?.id===c.id,'aria-label':c.name+' · '+c.edition})));
+function renderVault(){ $('char-list').replaceChildren(...chars.map(c=>button(el('span',{class:'vault-char'},portraitThumb(c),el('span',{},c.name+' · '+c.edition)),()=>{current=c;tab='Overview';lastRestMsg='';renderVault();},{'aria-pressed':current?.id===c.id,'aria-label':c.name+' · '+c.edition})));
  if(!current){$('sheet').replaceChildren(el('p',{},'Create a character to get started.'));return;}
  const c=current,d=derived(c,data),v=validate(c,data);
  const tabs=['Build','Overview','Creation','Skills','Spells','Inventory','Actions','Features','Portrait','Export'];
  let head=el('div',{class:'sheet-head'},portraitThumb(c,true),el('span',{class:'flag'},c.edition+' rules'),label('Character name',input(c.name,x=>update(c=>c.name=x))),button('Backup JSON',()=>jsonDownload(c.name+'.nexus.json',c)),button('Delete',async()=>{if(confirm('Delete this local character? This cannot be undone without a backup.')){await remove('characters',c.id);chars=chars.filter(x=>x.id!==c.id);current=chars[0]||null;renderVault();}},{class:'danger'}));
- const metrics=el('div',{class:'metrics'},[['Level',d.level],['Proficiency',sign(d.pb)],['Max HP',d.hp],['AC',d.ac],['Initiative',sign(d.initiative)],['Speed',d.speed+' ft.']].map(([n,x])=>el('div',{class:'metric'},el('small',{},n),el('b',{},x))));
+ const metrics=el('div',{class:'metrics'},[['Level',d.level],['Proficiency',sign(d.pb)],['HP',(c.currentHP??d.hp)+'/'+d.hp],['AC',d.ac],['Initiative',sign(d.initiative)],['Speed',d.speed+' ft.']].map(([n,x])=>el('div',{class:'metric'},el('small',{},n),el('b',{},x))));
  let nav=el('nav',{class:'sheet-tabs'},tabs.map(t=>button(t,()=>{tab=t;renderVault();},{'aria-pressed':t===tab})));
  const content=tab==='Build'?buildWizard(c,d):tab==='Overview'?overview(c,d):tab==='Creation'?creationPanel(c,d):tab==='Skills'?skills(c,d):tab==='Spells'?spells(c,d):tab==='Inventory'?inventory(c):tab==='Actions'?actions(c,d):tab==='Features'?features(c):tab==='Portrait'?portraitPanel(c):exportPanel(c,v,d);
  const idx=tabs.indexOf(tab);const navigate=t=>{tab=t;renderVault();$('sheet').querySelector('.sheet-tabs')?.scrollIntoView({block:'start',behavior:'smooth'});};const bottom=tab==='Build'?null:el('div',{class:'sheet-bottom-nav'},button(idx>0?'Back · '+tabs[idx-1]:'Back',()=>navigate(tabs[idx-1]),{disabled:idx<=0}),button(idx<tabs.length-1?'Next · '+tabs[idx+1]:'Next',()=>navigate(tabs[idx+1]),{disabled:idx>=tabs.length-1}));$('sheet').replaceChildren(head,metrics,nav,content,...(bottom?[bottom]:[]));
@@ -82,15 +84,45 @@ function overview(c,d,part='all'){
  let stats=el('div',{class:'stats'},AB.map(a=>{const totBonus=(c.guided?d.creation.bonuses[a]||0:0)+(d.itemBonuses?.[a]||0);const floor=d.abilityFloors?.[a]||0;const note=floor&&d.stats[a]===floor&&floor>(c.stats[a]+totBonus)?'Total '+d.stats[a]+' (floor '+floor+')':totBonus?'Total '+d.stats[a]+' ('+sign(totBonus)+')':'';return el('div',{class:'stat'},el('small',{},a.toUpperCase()),input(c.stats[a],x=>update(c=>c.stats[a]=Math.max(1,Math.min(30,Math.trunc(x)))),'number',{min:1,max:30,'aria-label':a.toUpperCase()}),el('strong',{},sign(d.mods[a])),note?el('small',{},note):null);}));
  let lines=c.classes.map((x,i)=>{const ce=classEntry(x,data);let unlocked=x.level>=subclassAt(ce,c.edition);let subs=data.filter(e=>unlocked&&e.category==='subclasses'&&selectable(e,c.edition)&&ce&&subclassMatches(e,ce)).map(e=>[e.id,e.name]);return el('div',{class:'class-line'},label('Class',select(withCurrent(options('classes'),x.id),x.id,z=>update(c=>{c.classes[i].id=z;c.classes[i].subclass='';}))),label('Level',input(x.level,z=>update(c=>{c.classes[i].level=Math.min(20-c.classes.reduce((n,x,j)=>n+(j===i?0:x.level),0),Math.max(1,Math.trunc(z)));if(c.classes[i].level<subclassAt(ce,c.edition))c.classes[i].subclass='';}),'number',{min:1,max:20})),label('Subclass',select([['',unlocked?'None selected':'Unlocks at level '+subclassAt(ce,c.edition)],...withCurrent(subs,x.subclass)],x.subclass,z=>update(c=>c.classes[i].subclass=z))),button('Remove',()=>update(c=>c.classes.splice(i,1)),c.classes.length===1?{disabled:true}:{}));});
  if(part==='scores')return panel('Ability scores',stats);if(part==='class')return panel('Class & progression',...lines,button('+ Multiclass',()=>{let x=options('classes').find(([id])=>!c.classes.some(y=>y.id===id));if(x&&d.level<20)update(c=>c.classes.push({id:x[0],level:1,subclass:''}));}));
- return el('div',{},panel('Identity & progression',el('div',{class:'row'},label('Race / lineage',selection('races',c.race,x=>update(c=>c.race=x))),label('Background',selection('backgrounds',c.background,x=>update(c=>c.background=x)))),...lines,button('+ Multiclass',()=>{let x=options('classes').find(([id])=>!c.classes.some(y=>y.id===id));if(x&&d.level<20)update(c=>c.classes.push({id:x[0],level:1,subclass:''}));}),el('p',{class:'muted'},c.guided?'First row is the starting class. Enter base ability scores; guided bonuses apply automatically.':'First row is the starting class. Enter effective ability scores manually.'),button(c.guided?'Choose proficiencies and features':'Enable guided creation',()=>{tab='Creation';renderVault();})),panel('Ability scores',stats),panel('Combat overrides',el('div',{class:'row'},label('AC override (blank = unarmoured)',el('input',{type:'number',min:0,placeholder:String(d.ac),value:c.acOverride??'',onchange:e=>update(c=>c.acOverride=e.target.value===''?null:Number(e.target.value))})),label('HP bonus / adjustment',input(c.hpBonus,x=>update(c=>c.hpBonus=Math.trunc(x)),'number')),label('Current HP (local only)',input(c.currentHP??d.hp,x=>update(c=>c.currentHP=Math.max(0,Math.min(d.hp,Math.trunc(x)))),'number',{min:0,max:d.hp}))),el('p',{class:'muted'},'Automatic AC, HP, speed, saves, and initiative include modelled ancestry, feats, equipped armor/shields, and custom mechanical effects. Manual overrides still take precedence.')),defensesPanel(d),panel('Notes',el('textarea',{onchange:e=>update(c=>c.notes=e.target.value)},c.notes)));
+ return el('div',{},panel('Identity & progression',el('div',{class:'row'},label('Race / lineage',selection('races',c.race,x=>update(c=>c.race=x))),label('Background',selection('backgrounds',c.background,x=>update(c=>c.background=x)))),...lines,button('+ Multiclass',()=>{let x=options('classes').find(([id])=>!c.classes.some(y=>y.id===id));if(x&&d.level<20)update(c=>c.classes.push({id:x[0],level:1,subclass:''}));}),el('p',{class:'muted'},c.guided?'First row is the starting class. Enter base ability scores; guided bonuses apply automatically.':'First row is the starting class. Enter effective ability scores manually.'),button(c.guided?'Choose proficiencies and features':'Enable guided creation',()=>{tab='Creation';renderVault();})),panel('Ability scores',stats),restAndResourcesPanel(c,d),combatTogglesPanel(c,d),panel('Combat overrides',el('div',{class:'row'},label('AC override (blank = unarmoured)',el('input',{type:'number',min:0,placeholder:String(d.ac),value:c.acOverride??'',onchange:e=>update(c=>c.acOverride=e.target.value===''?null:Number(e.target.value))})),label('HP bonus / adjustment',input(c.hpBonus,x=>update(c=>c.hpBonus=Math.trunc(x)),'number')),label('Current HP (local only)',input(c.currentHP??d.hp,x=>update(c=>c.currentHP=Math.max(0,Math.min(d.hp,Math.trunc(x)))),'number',{min:0,max:d.hp}))),el('p',{class:'muted'},'Automatic AC, HP, speed, saves, and initiative include modelled ancestry, feats, equipped armor/shields, and custom mechanical effects. Manual overrides still take precedence.')),defensesPanel(d),panel('Notes',el('textarea',{onchange:e=>update(c=>c.notes=e.target.value)},c.notes)));
 }
 function skills(c,d){return el('div',{},panel('Saving throws',el('div',{class:'skill-grid'},AB.map(a=>el('label',{class:'skill'},a.toUpperCase(),el('span',{},sign(d.saves[a])),el('input',{type:'checkbox',checked:d.saveProficiencies.includes(a),onchange:e=>update(c=>{let s=new Set(d.saveProficiencies);e.target.checked?s.add(a):s.delete(a);c.saveOverrides=[...s];})})))),button('Reset to starting class',()=>update(c=>c.saveOverrides=null))),panel('Skill proficiency',el('p',{class:'muted'},c.guided?'Proficiency and expertise come from Creation.':'Select proficiency or expertise manually.'),el('div',{class:'skill-grid'},Object.keys(SKILLS).map(k=>el('label',{class:'skill'},title(k),el('span',{},sign(d.skillMods[k])),c.guided?el('span',{class:'flag'},['None','Proficient','Expertise'][d.skillProficiencies[k]]):select([['0','None'],['1','Proficient'],['2','Expertise']],String(c.skills[k]||0),x=>update(c=>c.skills[k]=Number(x))))))));}
 function addRecord(r){if(!current||!selectable(r,current.edition))return;if(current.guided&&r.category==='spells'&&!current.manualSpellAccess&&!spellEligible(r,current,data)){status('Spell is outside the modelled class spell lists or level.');return;}if(current.guided&&r.category==='feats'){status('Choose feats through the Creation tab or switch to manual mode.');return;}update(c=>{if(r.category==='spells'){const error=addSpellSelection(c,r,spellBudget(c,data,creationState(c,data)));if(error)status(error);}if(r.category==='items'){let x=c.items.find(x=>x.id===r.id);if(x)x.qty++;else c.items.push({id:r.id,name:r.name,qty:1,equipped:itemDefaultEquipped(r)});}if(r.category==='feats'&&!c.feats.includes(r.id))c.feats.push(r.id);});}
 function picker(cat,cmd){let s=selection(cat,'',id=>{let r=data.find(e=>e.id===id);if(r)cmd(r);});return s;}
-function spells(c,d){return el('div',{},panel('Spellcasting',el('div',{class:'row'},label('Default casting ability',select([['','Automatic'],...AB.map(a=>[a,a.toUpperCase()])],c.castingAbility,x=>update(c=>c.castingAbility=x))),el('p',{},'Save DC '+d.spellDC+' · Attack '+sign(d.spellAttack))),el('div',{class:'slots'},d.slots.map((n,i)=>label('Lv '+(i+1),input(n,x=>update(c=>{c.slotsOverride=[...d.slots];c.slotsOverride[i]=Math.max(0,Math.trunc(x));}),'number',{min:0,max:99})))),button('Reset calculated slots',()=>update(c=>c.slotsOverride=null)),d.pactPools.length?el('p',{class:'notice'},'Pact magic: '+d.pactPools.map(p=>p.source+' '+p.count+' × level '+p.slotLevel).join(' · ')+(d.pactPools.length>1?' (multiclass progression requires verification)':'')+'; separately tracked in Discord.'):null),panel('Spellbook',c.guided?label('Include spells granted by other sources (manual override)',el('input',{type:'checkbox',checked:!!c.manualSpellAccess,onchange:e=>update(c=>c.manualSpellAccess=e.target.checked)})):null,d.spellBudget?el('p',{class:'notice'},'Cantrips: '+d.spellBudget.counts.cantrips+'/'+d.spellBudget.cantrips+' · '+(d.spellBudget.mode==='known'?'Spells known: ':'Prepared spells: ')+d.spellBudget.counts.leveled+'/'+d.spellBudget.limit+(d.spellBudget.arcanum?' · Mystic Arcanum: '+d.spellBudget.counts.arcanum+'/'+d.spellBudget.arcanum:'')):null,spellChecklist(c),...d.grantedSpells.map(x=>el('div',{class:'item-line'},el('span',{class:'grow'},x.name+' · '+(x.level?'Lv '+x.level:'Cantrip')),el('span',{class:'flag'},'Feature grant'))),...d.unresolvedGrantedSpells.map(x=>el('p',{class:'notice'},'Granted spell missing from permitted catalogue: '+x)),...c.spells.map((x,i)=>el('div',{class:'item-line'},el('span',{class:'grow'},x.name+' · '+(x.level?'Lv '+x.level:'Cantrip')),label('Prepared',el('input',{type:'checkbox',checked:x.prepared||!!d.spellBudget?.fixed||x.level===0,disabled:!!(d.spellBudget&&(d.spellBudget.fixed||x.level===0||(d.spellBudget.arcanum&&x.level>=6))),onchange:e=>{if(e.target.checked&&d.spellBudget&&d.spellBudget.counts.leveled>=d.spellBudget.limit){e.target.checked=false;status('Prepared spell limit reached. Unprepare another spell first.');return;}update(c=>c.spells[i].prepared=e.target.checked);}})),button('Remove',()=>update(c=>c.spells.splice(i,1))))),el('p',{class:'muted'},'Single-class guided spell limits exclude automatic feature grants. Multiclass, special spell choices and manual overrides require review.')));
+function spells(c,d){
+ const cantripMap=new Map((d.scaledCantrips||[]).map(x=>[x.id,x]));
+ const cantripBadge=x=>{if(x.level!==0)return null;const sc=cantripMap.get(x.id);return sc?el('span',{class:'cantrip-badge',title:'Cantrip tier '+sc.tier+' (level '+d.level+')'},sc.scaled):null;};
+ return el('div',{},
+  panel('Spellcasting',
+   spellcastingBanner(d),
+   el('div',{class:'row'},label('Default casting ability',select([['','Automatic'],...AB.map(a=>[a,a.toUpperCase()])],c.castingAbility,x=>update(c=>c.castingAbility=x)))),
+   spellSlotTracker(c,d),
+   el('details',{class:'versions slot-override-box'},el('summary',{},'Max spell slots & overrides'),
+    el('div',{class:'slots'},d.slots.map((n,i)=>label('Lv '+(i+1),input(n,x=>update(c=>{c.slotsOverride=[...d.slots];c.slotsOverride[i]=Math.max(0,Math.trunc(x));}),'number',{min:0,max:99})))),
+    button('Reset calculated slots',()=>update(c=>c.slotsOverride=null))
+   ),
+   d.pactPools.length?el('p',{class:'notice'},'Pact magic: '+d.pactPools.map(p=>p.source+' '+p.count+' × level '+p.slotLevel).join(' · ')+(d.pactPools.length>1?' (multiclass progression requires verification)':'')+'; restores on Short or Long Rest.'):null
+  ),
+  panel('Spellbook',
+   c.guided?label('Include spells granted by other sources (manual override)',el('input',{type:'checkbox',checked:!!c.manualSpellAccess,onchange:e=>update(c=>c.manualSpellAccess=e.target.checked)})):null,
+   d.spellBudget?el('p',{class:'notice'},'Cantrips: '+d.spellBudget.counts.cantrips+'/'+d.spellBudget.cantrips+' · '+(d.spellBudget.mode==='known'?'Spells known: ':'Prepared spells: ')+d.spellBudget.counts.leveled+'/'+d.spellBudget.limit+(d.spellBudget.arcanum?' · Mystic Arcanum: '+d.spellBudget.counts.arcanum+'/'+d.spellBudget.arcanum:'')):null,
+   spellChecklist(c),
+   ...d.grantedSpells.map(x=>el('div',{class:'item-line'},el('span',{class:'grow'},x.name+' · '+(x.level?'Lv '+x.level:'Cantrip'),' ',cantripBadge(x)),el('span',{class:'flag'},'Feature grant'))),
+   ...d.unresolvedGrantedSpells.map(x=>el('p',{class:'notice'},'Granted spell missing from permitted catalogue: '+x)),
+   ...c.spells.map((x,i)=>el('div',{class:'item-line'},el('span',{class:'grow'},x.name+' · '+(x.level?'Lv '+x.level:'Cantrip'),' ',cantripBadge(x)),label('Prepared',el('input',{type:'checkbox',checked:x.prepared||!!d.spellBudget?.fixed||x.level===0,disabled:!!(d.spellBudget&&(d.spellBudget.fixed||x.level===0||(d.spellBudget.arcanum&&x.level>=6))),onchange:e=>{if(e.target.checked&&d.spellBudget&&d.spellBudget.counts.leveled>=d.spellBudget.limit){e.target.checked=false;status('Prepared spell limit reached. Unprepare another spell first.');return;}update(c=>c.spells[i].prepared=e.target.checked);}})),button('Remove',()=>update(c=>c.spells.splice(i,1))))),
+   el('p',{class:'muted'},'Single-class guided spell limits exclude automatic feature grants. Multiclass, special spell choices and manual overrides require review.')
+  )
+ );
 }
 function inventory(c){return panel('Equipment & gold',starterPanel(c),label('Gold (gp)',input(c.gold,x=>update(c=>c.gold=Math.max(0,Math.trunc(x))),'number',{min:0})),inventoryChecklist(c),...c.items.map((x,i)=>{const rec=data.find(r=>r.id===x.id);const eq=isItemEquipped(x,rec);return el('div',{class:'item-line'},el('span',{class:'grow'},x.name),el('label',{class:'custom-check equip-toggle'},el('input',{type:'checkbox',checked:eq,'aria-label':'Equip '+x.name,onchange:e=>update(c=>{c.items[i].equipped=e.target.checked;})}),'Equipped'),input(x.qty,z=>update(c=>c.items[i].qty=Math.max(1,Math.trunc(z))),'number',{min:1,'aria-label':x.name+' quantity'}),button('Remove',()=>update(c=>c.items.splice(i,1))));}),el('p',{class:'muted'},'Equipped weapons, armor, shields, and items with mechanical effects update AC, attacks, stats, saves, and defenses automatically.'));}
-function actions(c,d){return panel('Attacks',equippedWeaponAttacksPanel(d),weaponSuggestions(c,d),el('p',{class:'muted'},'Custom attacks and overrides (optional). Equipped weapons with mechanical effects appear automatically above.'),...c.attacks.map((a,i)=>el('div',{class:'class-line'},label('Name',input(a.name,x=>update(c=>c.attacks[i].name=x))),label('Bonus',input(a.bonus,x=>update(c=>c.attacks[i].bonus=Math.trunc(x)),'number')),label('Damage',input(a.damage,x=>update(c=>c.attacks[i].damage=x))),button('Remove',()=>update(c=>c.attacks.splice(i,1))))),button('+ Attack',()=>update(c=>c.attacks.push({name:'New attack',bonus:d.pb+d.mods.str,damage:'1d6'}))),button('Roll d20 + initiative',()=>{let a=new Uint32Array(1);crypto.getRandomValues(a);status('Initiative: '+(a[0]%20+1+d.initiative));}));}
+function actions(c,d){
+ return el('div',{},
+  restAndResourcesPanel(c,d),
+  combatTogglesPanel(c,d),
+  actionsSpellcastingPanel(d),
+  panel('Attacks',equippedWeaponAttacksPanel(d),weaponSuggestions(c,d),el('p',{class:'muted'},'Custom attacks and overrides (optional). Equipped weapons with mechanical effects appear automatically above.'),...c.attacks.map((a,i)=>el('div',{class:'class-line'},label('Name',input(a.name,x=>update(c=>c.attacks[i].name=x))),label('Bonus',input(a.bonus,x=>update(c=>c.attacks[i].bonus=Math.trunc(x)),'number')),label('Damage',input(a.damage,x=>update(c=>c.attacks[i].damage=x))),button('Remove',()=>update(c=>c.attacks.splice(i,1))))),button('+ Attack',()=>update(c=>c.attacks.push({name:'New attack',bonus:d.pb+d.mods.str,damage:'1d6'}))),button('Roll d20 + initiative',()=>{let a=new Uint32Array(1);crypto.getRandomValues(a);status('Initiative: '+(a[0]%20+1+d.initiative));}))
+ );
+}
 function features(c){const d=derived(c,data);return el('div',{},c.guided?panel('Granted features',...d.creation.originFeats.map(f=>el('p',{},f.name+(f.note?' ('+f.note+')':'')+' · Origin feat')),...d.creation.selectedFeats.map(id=>el('p',{},data.find(r=>r.id===id)?.name||id)),...d.creation.features.map(f=>el('details',{class:'versions'},el('summary',{},f.name+' · '+f.source+' · Lv '+f.level),...(f.details||[]).map(t=>el('p',{},t))))):null,panel('Feats',c.guided?button('Choose advancement feats',()=>{tab='Creation';renderVault();}):label('Add feat',picker('feats',addRecord)),...c.feats.map((id,i)=>el('div',{class:'item-line'},el('span',{class:'grow'},data.find(x=>x.id===id)?.name||id),button('Remove',()=>update(c=>c.feats.splice(i,1)))))),panel('Feature names for Avrae',el('p',{class:'muted'},'One feature per line; recognised names can link to Avrae actions.'),el('textarea',{onchange:e=>update(c=>c.features=e.target.value.split('\n').map(s=>s.trim()).filter(Boolean))},c.features.join('\n'))));}
 function portraitThumb(c,large=false){
  let src='';try{src=portraitData(c.portraitData||'')||portraitUrl(c.portraitUrl||'');}catch{}
@@ -411,6 +443,8 @@ function printMechanicalSections(c,d,add){
  if(defLines.length){add('h2','Defenses and senses');add('p',defLines.join("\n"));}
  const atkLines=[...(d.weaponAttacks||[]).map(w=>w.name+': '+sign(w.toHit)+' to hit, '+w.damage+(w.versatile?' (2H: '+w.versatile+')':'')+(w.properties.length?' ['+w.properties.join(', ')+']':'')),...c.attacks.map(a=>a.name+': '+sign(a.bonus)+' to hit, '+a.damage)];
  if(atkLines.length){add('h2','Attacks');add('p',atkLines.join("\n"));}
+ if(d.casting){const spLines=['Spellcasting ability: '+d.casting.toUpperCase()+' | Spell attack: '+sign(d.spellAttack)+' | Spell save DC: '+d.spellDC];for(const sc of d.scaledCantrips||[])spLines.push(sc.name+' (cantrip): '+sc.scaled);add('h2','Spellcasting');add('p',spLines.join("\n"));}
+ if(d.combatNotes?.length){add('h2','Active combat notes');add('p',d.combatNotes.join("\n"));}
 }
 function printCharacter(c,d){const w=window.open('','_blank');if(!w){status('Allow pop-ups to print your character.');return;}const doc=w.document;doc.title=c.name+' — Character sheet';const add=(tag,value)=>{const n=doc.createElement(tag);n.textContent=value;doc.body.append(n);};const css=doc.createElement('style');css.textContent='body{font:12pt system-ui;color:#111;margin:24px}h1,h2{break-after:avoid}p{white-space:pre-wrap} @media print{body{margin:0}}';doc.head.append(css);add('h1',c.name);add('p',c.edition+' rules · Level '+d.level+' · '+c.classes.map(x=>(data.find(r=>r.id===x.id)?.name||x.id)+' '+x.level).join(' / '));add('p','Species: '+(data.find(r=>r.id===c.race)?.name||'—')+' | Background: '+(data.find(r=>r.id===c.background)?.name||'—'));add('h2','Ability scores');add('p',AB.map(k=>k.toUpperCase()+' '+d.stats[k]+' ('+sign(d.mods[k])+')').join(' · '));add('p','AC '+d.ac+' | HP '+d.hp+' | Initiative '+sign(d.initiative)+' | Proficiency +'+d.pb);add('h2','Saving throws and skills');add('p',Object.entries(d.saves).map(([k,v])=>k.toUpperCase()+' '+sign(v)).join(' · '));add('p',Object.entries(d.skillMods).map(([k,v])=>k+' '+sign(v)).join(' · '));printMechanicalSections(c,d,add);add('h2','Features and feats');add('p',[...d.creation.features.map(f=>f.name),...c.features,...d.creation.selectedFeats.map(id=>data.find(r=>r.id===id)?.name||id)].join('\n'));add('h2','Spells');add('p',c.spells.map(x=>x.name+' (level '+x.level+')').join('\n')||'None');add('h2','Inventory');add('p',c.items.map(x=>x.qty+' × '+x.name+(isItemEquipped(x,data.find(r=>r.id===x.id))?' (equipped)':'')).join('\n')+'\nGold: '+c.gold);add('h2','Notes');add('p',c.notes||'');w.focus();w.print();}
 
@@ -460,7 +494,7 @@ function defensesPanel(d){
 function equippedWeaponAttacksPanel(d){
  const list=d.weaponAttacks||[];
  if(!list.length)return null;
- return el('div',{class:'notice auto-weapons'},el('h4',{},'Equipped weapon attacks (automatic)'),...list.map(w=>el('div',{class:'item-line auto-weapon-row'},el('div',{class:'grow'},el('strong',{},w.name),' · ',el('b',{},sign(w.toHit)),' to hit · ',el('span',{},w.damage),w.versatile?el('small',{class:'muted'},' · 2H: '+w.versatile):null,w.properties?.length?el('div',{class:'weapon-props'},...w.properties.map(p=>el('span',{class:'edition-chip'},title(p)))):null),el('small',{class:'muted'},w.ability.toUpperCase()+(w.proficient?' + PB':'')+(w.magicBonus?' '+sign(w.magicBonus):'')))));
+ return el('div',{class:'notice auto-weapons'},el('h4',{},'Equipped weapon attacks (automatic)'),...list.map(w=>el('div',{class:'item-line auto-weapon-row'},el('div',{class:'grow'},el('strong',{},w.name),' · ',el('b',{},sign(w.toHit)),' to hit · ',el('span',{},w.damage),w.versatile?el('small',{class:'muted'},' · 2H: '+w.versatile):null,(w.properties?.length||w.bonuses?.length)?el('div',{class:'weapon-props'},...(w.properties||[]).map(p=>el('span',{class:'edition-chip'},title(p))),...(w.bonuses||[]).map(b=>el('span',{class:'combat-bonus-chip'},b))):null),el('small',{class:'muted'},w.ability.toUpperCase()+(w.proficient?' + PB':'')+(w.magicBonus?' '+sign(w.magicBonus):'')))));
 }
 function entryEffectsSummary(ef){
  const rows=[];
@@ -485,4 +519,139 @@ function entryEffectsSummary(ef){
  if(ef.conditionImmunities?.length)rows.push(['Condition immunities',ef.conditionImmunities.map(title).join(', ')]);
  if(!rows.length)return null;
  return el('section',{class:'catalogue-features'},el('h3',{},'Mechanical automation'),el('dl',{class:'record-facts'},...rows.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)])));
+}
+
+
+function pipRow(labelText,max,used,onSet,meta=''){
+ const pips=[];
+ const rem=Math.max(0,max-used);
+ if(max<=12){
+  for(let k=1;k<=max;k++){
+   const spent=k<=used;
+   pips.push(el('button',{type:'button',class:'pip'+(spent?' is-spent':''),'aria-pressed':String(spent),'aria-label':labelText+' '+k+' of '+max+(spent?' (spent)':' (available)'),title:spent?'Spent — click to recover':'Available — click to spend',onclick:()=>onSet(spent?k-1:k)}));
+  }
+ }
+ return el('div',{class:'tracker-row'},
+  el('div',{class:'tracker-info'},el('strong',{},labelText),meta?el('small',{class:'muted'},' · '+meta):null),
+  el('div',{class:'tracker-controls'},
+   ...(pips.length?[el('div',{class:'pip-group'},...pips)]:[]),
+   el('span',{class:'tracker-count'},rem+'/'+max),
+   max>12?button('−',()=>onSet(Math.min(max,used+1)),rem<=0?{disabled:true,'aria-label':'Spend '+labelText}:{'aria-label':'Spend '+labelText}):null,
+   max>12?button('+',()=>onSet(Math.max(0,used-1)),used<=0?{disabled:true,'aria-label':'Recover '+labelText}:{'aria-label':'Recover '+labelText}):null
+  )
+ );
+}
+
+function spellSlotTracker(c,d){
+ const rows=[];
+ const used=sanitizeUsedSlots(c.usedSlots);
+ d.slots.forEach((max,i)=>{
+  if(max<=0)return;
+  const lv=String(i+1);
+  const u=Math.min(max,used[lv]||0);
+  rows.push(pipRow('Level '+(i+1)+' slots',max,u,next=>update(ch=>{ch.usedSlots=sanitizeUsedSlots(ch.usedSlots);ch.usedSlots[lv]=Math.max(0,Math.min(max,next));}),'Long Rest'));
+ });
+ if(d.pactPools?.length){
+  const totalPact=d.pactPools.reduce((s,p)=>s+p.count,0);
+  const lvNote=d.pactPools.length===1?'Lv '+d.pactPools[0].slotLevel:'Pact';
+  const u=Math.min(totalPact,used.pact||0);
+  rows.push(pipRow('Pact Magic ('+lvNote+')',totalPact,u,next=>update(ch=>{ch.usedSlots=sanitizeUsedSlots(ch.usedSlots);ch.usedSlots.pact=Math.max(0,Math.min(totalPact,next));}),'Short / Long Rest'));
+ }
+ if(!rows.length)return null;
+ return el('div',{class:'tracker-block'},el('h4',{},'Spell slot tracker'),...rows);
+}
+
+function spellcastingBanner(d){
+ if(!d.casting)return null;
+ return el('div',{class:'spell-summary'},
+  el('div',{class:'metric'},el('small',{},'Spellcasting Ability'),el('b',{},d.casting.toUpperCase())),
+  el('div',{class:'metric'},el('small',{},'Spell Attack Bonus'),el('b',{},sign(d.spellAttack))),
+  el('div',{class:'metric'},el('small',{},'Spell Save DC'),el('b',{},d.spellDC))
+ );
+}
+
+function actionsSpellcastingPanel(d){
+ if(!d.casting&&!(d.scaledCantrips||[]).length)return null;
+ const cantrips=d.scaledCantrips||[];
+ return panel('Spellcasting',
+  spellcastingBanner(d),
+  cantrips.length?el('div',{class:'notice auto-weapons'},
+   el('h4',{},'Scaled cantrips (Level '+d.level+' · Tier '+d.cantripTier+')'),
+   ...cantrips.map(sc=>el('div',{class:'item-line'},el('strong',{class:'grow'},sc.name),el('span',{class:'cantrip-badge'},sc.scaled)))
+  ):el('p',{class:'muted'},'Add damaging cantrips on the Spells tab to see automatic level scaling here.')
+ );
+}
+
+function restAndResourcesPanel(c,d){
+ const restRow=el('div',{class:'row rest-actions'},
+  button('Short Rest',()=>{
+   let summary='';
+   update(ch=>{const res=applyShortRest(ch,derived(ch,data));summary=res.summary;});
+   lastRestMsg=summary;status(summary);renderVault();
+  },{class:'rest-btn'}),
+  button('Long Rest',()=>{
+   let summary='';
+   update(ch=>{const res=applyLongRest(ch,derived(ch,data));summary=res.summary;});
+   lastRestMsg=summary;status(summary);renderVault();
+  },{class:'rest-btn rest-long'})
+ );
+ const hdRows=(d.hitDice||[]).map(h=>pipRow(
+  h.die.toUpperCase()+' Hit Dice',h.total,h.used,
+  next=>update(ch=>{ch.usedHitDice=sanitizeUsedHitDice(ch.usedHitDice);ch.usedHitDice[h.die]=Math.max(0,Math.min(h.total,next));}),
+  'Recover ½ on Long Rest'
+ ));
+ const resRows=(d.classResources||[]).map(r=>{
+  const restLabel=r.rest==='short'?'Short / Long Rest':(r.shortRestRecover?'Long Rest (+'+r.shortRestRecover+' Short)':'Long Rest');
+  if(r.unlimited){
+   return el('div',{class:'tracker-row'},el('div',{class:'tracker-info'},el('strong',{},r.name),el('small',{class:'muted'},' · '+r.source)),el('span',{class:'flag'},'Unlimited'));
+  }
+  if(r.pool){
+   const setUsed=next=>update(ch=>{ch.usedResources=sanitizeUsedResources(ch.usedResources);const clamped=Math.max(0,Math.min(r.max,next));if(clamped>0)ch.usedResources[r.id]=clamped;else delete ch.usedResources[r.id];});
+   return el('div',{class:'tracker-row'},
+    el('div',{class:'tracker-info'},el('strong',{},r.name),el('small',{class:'muted'},' · '+restLabel)),
+    el('div',{class:'tracker-controls'},
+     el('span',{class:'tracker-count'},r.remaining+'/'+r.max+(r.unit?' '+r.unit:'')),
+     button('-5',()=>setUsed(r.used+5),r.remaining<=0?{disabled:true}:{}),
+     button('-1',()=>setUsed(r.used+1),r.remaining<=0?{disabled:true}:{}),
+     button('+1',()=>setUsed(r.used-1),r.used<=0?{disabled:true}:{}),
+     button('+5',()=>setUsed(r.used-5),r.used<=0?{disabled:true}:{})
+    )
+   );
+  }
+  return pipRow(r.name,r.max,r.used,next=>update(ch=>{ch.usedResources=sanitizeUsedResources(ch.usedResources);const clamped=Math.max(0,Math.min(r.max,next));if(clamped>0)ch.usedResources[r.id]=clamped;else delete ch.usedResources[r.id];}),restLabel);
+ });
+ const slotBlock=spellSlotTracker(c,d);
+ return panel('Rest & resources',
+  restRow,
+  lastRestMsg?el('p',{class:'notice rest-feedback'},lastRestMsg):null,
+  hdRows.length?el('div',{class:'tracker-block'},el('h4',{},'Hit Dice'),...hdRows):null,
+  resRows.length?el('div',{class:'tracker-block'},el('h4',{},'Class resources'),...resRows):null,
+  slotBlock
+ );
+}
+
+function combatTogglesPanel(c,d){
+ const styleLabels={defense:'Defense (+1 AC in armor)',archery:'Archery (+2 ranged hit)',dueling:'Dueling (+2 1H melee dmg)',thrown:'Thrown Weapon Fighting (+2 thrown dmg)'};
+ const chips=COMBAT_TOGGLES.map(t=>{
+  const active=!!d.activeToggles?.[t.id];
+  return el('button',{
+   type:'button',
+   class:'combat-toggle'+(active?' is-active':''),
+   'aria-pressed':String(active),
+   'data-toggle':t.id,
+   onclick:()=>update(ch=>{
+    ch.activeToggles=sanitizeActiveToggles(ch.activeToggles);
+    if(ch.activeToggles[t.id])delete ch.activeToggles[t.id];
+    else ch.activeToggles[t.id]=true;
+   })
+  },
+   el('span',{class:'combat-toggle-head'},el('strong',{},t.label),active?el('span',{class:'active-badge'},'Active'):null),
+   el('small',{class:'muted'},t.shortNote)
+  );
+ });
+ return panel('Active combat states',
+  el('div',{class:'combat-toggles'},...chips),
+  d.combatNotes?.length?el('div',{class:'combat-notes'},...d.combatNotes.map(n=>el('p',{class:'notice'},n))):null,
+  d.fightingStyles?.length?el('div',{class:'fighting-styles-bar'},el('small',{class:'muted'},'Active Fighting Styles: '),...d.fightingStyles.map(s=>el('span',{class:'combat-bonus-chip'},styleLabels[s]||title(s)))):null
+ );
 }

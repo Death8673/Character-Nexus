@@ -139,3 +139,34 @@ footer{max-width:1380px;border-top:1px solid #715739;text-align:center;padding:2
 .weapon-props{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .defense-facts{margin:0}
 @media (max-width:600px){.custom-ab-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* Combat & rest automation */
+.rest-actions{gap:10px;margin-bottom:10px}
+.rest-btn{background:#2d2040;border-color:var(--gold);color:var(--gold);font-weight:600}
+.rest-btn.rest-long{background:#3b2752}
+.rest-feedback{margin:8px 0}
+.tracker-block{margin-top:12px;padding-top:10px;border-top:1px solid #3c2b4d}
+.tracker-block h4{margin:0 0 8px;color:#e6c88e;font-size:.95rem}
+.tracker-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid #2e203d}
+.tracker-row:last-child{border-bottom:none}
+.tracker-info{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px}
+.tracker-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tracker-count{font-variant-numeric:tabular-nums;color:var(--gold);font-weight:600;min-width:3ch;text-align:right}
+.pip-group{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.pip{width:18px;height:18px;min-width:18px;padding:0;border-radius:4px;border:1.5px solid var(--gold);background:#2a1d3a;cursor:pointer;transition:background .12s,border-color .12s}
+.pip:hover{border-color:#fff2cc}
+.pip.is-spent{background:var(--gold);border-color:var(--gold);box-shadow:inset 0 0 0 2px #241832}
+.combat-toggles{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}
+.combat-toggle{display:grid;gap:3px;text-align:left;padding:9px 11px;border-radius:8px;border:1px solid #4d3961;background:#241833;color:var(--text);cursor:pointer}
+.combat-toggle:hover{border-color:var(--gold)}
+.combat-toggle.is-active{background:#3a2550;border-color:var(--gold);box-shadow:0 0 0 1px var(--gold)}
+.combat-toggle-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.active-badge{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:1px 6px;border-radius:999px;background:var(--gold);color:#1a1026}
+.combat-notes{margin-top:10px;display:grid;gap:6px}
+.combat-notes .notice{margin:0}
+.fighting-styles-bar{margin-top:10px;display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.combat-bonus-chip{display:inline-block;font-size:12px;padding:2px 7px;border-radius:999px;background:#3a2550;border:1px solid #7d5f94;color:#f3d89c}
+.spell-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.cantrip-badge{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:#2b2042;border:1px solid var(--gold);color:var(--gold);white-space:nowrap}
+.slot-override-box{margin-top:12px}
+@media (max-width:600px){.spell-summary{grid-template-columns:1fr}.combat-toggles{grid-template-columns:1fr}}
