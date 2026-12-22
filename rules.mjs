@@ -1,6 +1,7 @@
 import {spellBudget,spellBudgetErrors,profaneSoul,profaneMagic} from './spell-rules.mjs';
 import {portraitUrl,portraitData} from './portrait.mjs';
 import {creationState,effectiveStats,featEligible,subclassMatches,spellEligible} from './creation.mjs';
+import {COMBAT_TOGGLES,defaultUsedSlots,defaultUsedHitDice,defaultDeathSaves,sanitizeUsedSlots,sanitizeUsedHitDice,sanitizeUsedResources,sanitizeActiveToggles,sanitizeDeathSaves,rageDamage,computeHitDice,computeClassResources,detectFightingStyles,cantripTier,scaleCantrip} from './combat.mjs';
 export const AB=['str','dex','con','int','wis','cha'];
 export const SKILLS={acrobatics:'dex',animalHandling:'wis',arcana:'int',athletics:'str',deception:'cha',history:'int',insight:'wis',intimidation:'cha',investigation:'int',medicine:'wis',nature:'int',perception:'wis',performance:'cha',persuasion:'cha',religion:'int',sleightOfHand:'dex',stealth:'dex',survival:'wis'};
 export const DAMAGE_TYPES=['acid','bludgeoning','cold','fire','force','lightning','necrotic','piercing','poison','psychic','radiant','slashing','thunder'];
@@ -19,7 +20,7 @@ export function sourceKey(e){let key=String(e.catalogSource||e.source||'Unknown'
 export const isEnabled=(e,config={})=>!(config.disabledEditions||[]).includes(e.edition)&&!(config.disabledSources||[]).includes(sourceKey(e))&&!(config.disabledRecords||[]).includes(e.id);
 export const selectable=(e,edition='2014')=>!!e&&!e.disabled&&e.edition===edition&&['2014','2024'].includes(edition)&&e.approval!=='denied'&&((e.approval!=='reference-only'&&!e.referenceOnly)||e.approval==='allowed');
 export const classEntry=(x,data)=>data.find(d=>d.id===x.id&&d.category==='classes');
-export function newCharacter(id=crypto.randomUUID(),edition='2014'){return {schema:1,id,name:'New adventurer',edition,classes:[{id:'srd:classes:fighter',level:1,subclass:''}],race:'',background:'',stats:Object.fromEntries(AB.map(x=>[x,10])),skills:{},saveOverrides:null,acOverride:null,hpBonus:0,currentHP:null,castingAbility:'',slotsOverride:null,spells:[],feats:[],items:[],attacks:[],features:[],gold:0,notes:'',portraitData:'',portraitUrl:'',guided:false,creationChoices:{},updatedAt:Date.now()};}
+export function newCharacter(id=crypto.randomUUID(),edition='2014'){return {schema:1,id,name:'New adventurer',edition,classes:[{id:'srd:classes:fighter',level:1,subclass:''}],race:'',background:'',stats:Object.fromEntries(AB.map(x=>[x,10])),skills:{},saveOverrides:null,acOverride:null,hpBonus:0,currentHP:null,castingAbility:'',slotsOverride:null,spells:[],feats:[],items:[],attacks:[],features:[],gold:0,notes:'',portraitData:'',portraitUrl:'',guided:false,creationChoices:{},usedSlots:defaultUsedSlots(),usedHitDice:defaultUsedHitDice(),usedResources:{},activeToggles:{},deathSaves:defaultDeathSaves(),updatedAt:Date.now()};}
 export function derived(c,data){
  const l=level(c),pb=proficiency(Math.max(1,l)),creation=creationState(c,data),byId=new Map(data.map(e=>[e.id,e]));
  const cls=c.classes.map(x=>classEntry(x,data));
@@ -85,9 +86,19 @@ export function derived(c,data){
   for(const x of ef.conditionImmunities||[])if(x)conditionImmunitiesSet.add(String(x).trim().toLowerCase());
  }
  hp+=hpPerLevel*l;
+ const toggles=sanitizeActiveToggles(c.activeToggles);
+ const activeToggleList=COMBAT_TOGGLES.filter(t=>toggles[t.id]);
+ const combatNotes=[];
+ const fightingStyles=detectFightingStyles(c,creation,activeFeats);
+ const hasStyle=s=>fightingStyles.includes(s);
+ if(toggles.rage){resistancesSet.add('bludgeoning');resistancesSet.add('piercing');resistancesSet.add('slashing');}
+ if(toggles.haste)combatNotes.push('Haste: Advantage on DEX saving throws');
+ if(toggles.bless)combatNotes.push('Bless: +1d4 to attack rolls and saving throws');
  let speed=(race?.builder?.speed??race?.speed??30)+(featNames.has('Mobile')?10:0)+(c.guided&&creation.features.some(f=>f.name==='Stalker’s Prowess'||f.name==="Stalker's Prowess")?10:0)+speedBonus;
  if(featNames.has('Speedy'))speed+=10;if(featNames.has('Boon of Speed'))speed+=30;
  if(c.guided&&creation.features.some(f=>f.name==='Fleet of Foot'||f.name==='Swift'&&f.source.includes('Grove cervan')))speed=Math.max(speed,35);
+ if(toggles.bladesong)speed+=10;
+ if(toggles.haste)speed*=2;
  let unarmoredAC=10+mods.dex;
  if(c.guided){
   if(creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Barbarian'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.con);
@@ -110,7 +121,13 @@ export function derived(c,data){
    wornArmors.push(base+dexPart+Number(ar.acBonus||0));
   }
  }
- const computedAC=(wornArmors.length?Math.max(...wornArmors):unarmoredAC)+(wornShields.length?Math.max(...wornShields):0)+totalAcBonus;
+ if(toggles.mageArmor&&!wornArmors.length)unarmoredAC=Math.max(unarmoredAC,13+mods.dex);
+ let combatAcBonus=0;
+ if(hasStyle('defense')&&wornArmors.length>0)combatAcBonus+=1;
+ if(toggles.shieldSpell)combatAcBonus+=5;
+ if(toggles.bladesong)combatAcBonus+=Math.max(1,mods.int);
+ if(toggles.haste)combatAcBonus+=2;
+ const computedAC=(wornArmors.length?Math.max(...wornArmors):unarmoredAC)+(wornShields.length?Math.max(...wornShields):0)+totalAcBonus+combatAcBonus;
  let initiative=mods.dex+(featNames.has('Alert')?(c.edition==='2024'?pb:5):0)+initiativeBonus;
  if(c.guided&&creation.features.some(f=>f.name==='Dread Ambusher'))initiative+=mods.wis;
  if(c.guided&&creation.features.some(f=>f.name==='Rakish Audacity'))initiative+=mods.cha;
@@ -134,20 +151,34 @@ export function derived(c,data){
   else if(w.ability==='finesse'||props.includes('finesse'))ability=mods.dex>=mods.str?'dex':'str';
   else if(props.includes('ranged'))ability='dex';
   const abMod=mods[ability]??0,magic=Number(w.magicBonus||0),proficient=w.proficient!==false;
-  const toHit=abMod+(proficient?pb:0)+magic,dmgBonus=abMod+magic;
+  const isRanged=props.includes('ranged'),isTwoHanded=props.includes('two-handed'),isThrown=props.includes('thrown');
+  const bonuses=[];
+  let hitExtra=0,dmgExtra=0,versatileDmgExtra=0;
+  if(hasStyle('archery')&&isRanged){hitExtra+=2;bonuses.push('Archery +2 hit');}
+  if(hasStyle('dueling')&&!isTwoHanded&&!isRanged){dmgExtra+=2;bonuses.push('Dueling +2 1H dmg');}
+  if(hasStyle('thrown')&&isThrown){dmgExtra+=2;versatileDmgExtra+=2;bonuses.push('Thrown +2 dmg');}
+  if(toggles.rage&&ability==='str'&&!isRanged){const barbIdx=c.classes.findIndex((_,i)=>String(cls[i]?.name||'').toLowerCase()==='barbarian');const rDmg=rageDamage(barbIdx>=0?c.classes[barbIdx].level:1);dmgExtra+=rDmg;versatileDmgExtra+=rDmg;bonuses.push('Rage +'+rDmg+' dmg');}
+  const toHit=abMod+(proficient?pb:0)+magic+hitExtra,dmgBonus=abMod+magic+dmgExtra,versatileBonus=abMod+magic+versatileDmgExtra;
   weaponAttacks.push({
    id:record.id,name:record.name,ability,proficient,magicBonus:magic,toHit,
    damage:fmtDamage(w.damage,dmgBonus,w.damageType),
    damageType:String(w.damageType||'').toLowerCase(),
-   versatile:String(w.versatileDamage||'').trim()?fmtDamage(w.versatileDamage,dmgBonus,w.damageType):'',
-   properties:props,
+   versatile:String(w.versatileDamage||'').trim()?fmtDamage(w.versatileDamage,versatileBonus,w.damageType):'',
+   properties:props,bonuses,
   });
  }
+ const hitDice=computeHitDice(c,cls);
+ const classResources=computeClassResources(c,cls,mods);
+ const usedSlots=sanitizeUsedSlots(c.usedSlots);
+ const cTier=cantripTier(l);
+ const scaledCantrips=[];
+ for(const s of spellbook){if(s.level===0){const sc=scaleCantrip(byId.get(s.id),l);if(sc)scaledCantrips.push({id:s.id,name:s.name,...sc});}}
  return {level:l,pb,mods,stats,creation,skillProficiencies,hp:Math.max(1,hp),ac:c.acOverride??computedAC,computedAC,speed,initiative,slots,pact,pactPools,grantedSpells,unresolvedGrantedSpells,spellbook,spellBudget:budget,casting,spellDC:casting?8+pb+mods[casting]:0,spellAttack:casting?pb+mods[casting]:0,
   skillMods:Object.fromEntries(Object.entries(SKILLS).map(([k,a])=>[k,mods[a]+pb*skillProficiencies[k]])),
   saves:Object.fromEntries(AB.map(a=>[a,mods[a]+(saves.includes(a)?pb:0)+saveBonus])),
   saveProficiencies:saves,saveBonus,weaponAttacks,darkvision,abilityFloors,itemBonuses,
-  resistances:[...resistancesSet],immunities:[...immunitiesSet],vulnerabilities:[...vulnerabilitiesSet],conditionImmunities:[...conditionImmunitiesSet]};
+  resistances:[...resistancesSet],immunities:[...immunitiesSet],vulnerabilities:[...vulnerabilitiesSet],conditionImmunities:[...conditionImmunitiesSet],
+  hitDice,classResources,usedSlots,activeToggles:toggles,activeToggleList,combatNotes,fightingStyles,wearingArmor:wornArmors.length>0,cantripTier:cTier,scaledCantrips};
 }
 export function validate(c,data){
  const errors=[],warnings=[];const l=level(c),creation=creationState(c,data),stats=effectiveStats(c,creation);
@@ -188,6 +219,7 @@ export function validate(c,data){
 export function normalizeCharacter(raw){if(!raw||raw.schema!==1||!['2014','2024'].includes(raw.edition)||typeof raw.name!=='string'||!Array.isArray(raw.classes)||!raw.classes.length||raw.classes.length>20)throw Error('Unsupported Nexus character file.');
  let c={...newCharacter(undefined,raw.edition),...raw,guided:raw.guided===true,creationChoices:raw.creationChoices&&typeof raw.creationChoices==='object'&&!Array.isArray(raw.creationChoices)?raw.creationChoices:{},id:crypto.randomUUID(),updatedAt:Date.now()};
  c.portraitUrl=portraitUrl(raw.portraitUrl||'');c.portraitData=portraitData(raw.portraitData||'');
+ c.usedSlots=sanitizeUsedSlots(raw.usedSlots);c.usedHitDice=sanitizeUsedHitDice(raw.usedHitDice);c.usedResources=sanitizeUsedResources(raw.usedResources);c.activeToggles=sanitizeActiveToggles(raw.activeToggles);c.deathSaves=sanitizeDeathSaves(raw.deathSaves);
  if(!c.stats||AB.some(a=>!Number.isInteger(c.stats[a])||c.stats[a]<1||c.stats[a]>30))throw Error('Invalid ability scores.');
  for(const x of c.classes)if(typeof x.id!=='string'||!Number.isInteger(x.level)||x.level<1||x.level>20)throw Error('Invalid class data.');
  if(level(c)>20)throw Error('Total level exceeds 20.');

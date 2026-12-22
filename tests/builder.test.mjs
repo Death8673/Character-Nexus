@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import {enrichClass} from '../class-enrichment.mjs';
 import {enrichCatalogueMetadata} from '../metadata.mjs';
 import {enrichBuilder} from '../builder-enrichment.mjs';
-import {mergeCatalogue,selectable,derived,newCharacter,validate,normalizePack} from '../rules.mjs';
+import {mergeCatalogue,selectable,derived,newCharacter,validate,normalizeCharacter,normalizePack} from '../rules.mjs';
+import {applyShortRest,applyLongRest,cantripTier,scaleCantrip} from '../combat.mjs';
 import {creationState,spellEligible,subclassMatches} from '../creation.mjs';
 import {buildCells} from '../export.mjs';
 import {guideSummary} from '../guide-summaries.mjs';
@@ -426,4 +427,193 @@ test('SRD species and feat bonuses already handled by builder/engine are not dou
  for(const n of ['Tough','Mobile'])for(const r of data.filter(x=>x.category==='feats'&&x.name===n))assert.equal(r.effects,undefined,r.id);
  const tough=character('2014','Fighter',8);const th0=derived(tough,data).hp;tough.feats.push(find('feats','Tough').id);assert.equal(derived(tough,data).hp,th0+16);
  const vh=character('2014','Fighter');vh.race=find('races','Variant Human').id;assert.equal(find('races','Variant Human').effects,undefined);
+});
+
+
+test('Short Rest and Long Rest restore HP, spell slots, Pact Magic, Hit Dice, death saves, and class resources',()=>{
+ // Fighter 17 / Warlock 5 (2014): Action Surge, Second Wind, Indomitable, Pact Magic, Hit Dice
+ const fw=character('2014','Fighter',10);
+ fw.classes.push({id:find('classes','Warlock').id,level:5,subclass:''});
+ fw.currentHP=25;
+ fw.usedSlots={1:0,2:0,3:0,4:0,5:0,6:0,7:0,8:0,9:0,pact:2};
+ fw.usedHitDice={d6:0,d8:4,d10:6,d12:0};
+ fw.usedResources={'second-wind':1,'action-surge':1,'indomitable':1};
+ fw.deathSaves={successes:2,failures:1};
+ let d=derived(fw,data);
+ assert.equal(d.classResources.find(r=>r.id==='second-wind').max,1);
+ assert.equal(d.classResources.find(r=>r.id==='action-surge').max,1);
+ assert.equal(d.classResources.find(r=>r.id==='indomitable').max,1);
+ assert.equal(d.hitDice.find(h=>h.die==='d10').remaining,4);
+ assert.equal(d.hitDice.find(h=>h.die==='d8').remaining,1);
+
+ const sr=applyShortRest(fw,d);
+ assert.equal(fw.usedResources['second-wind']||0,0);
+ assert.equal(fw.usedResources['action-surge']||0,0);
+ assert.equal(fw.usedResources['indomitable'],1,'Indomitable is Long Rest only');
+ assert.equal(fw.usedSlots.pact,0,'Pact Magic restores on Short Rest');
+ assert.equal(fw.currentHP,25,'Short rest does not auto-reset HP');
+ assert.match(sr.summary,/Second Wind/);assert.match(sr.summary,/Action Surge/);assert.match(sr.summary,/Pact Magic/);
+
+ // Long Rest: restores HP, all slots, all resources, half total Hit Dice (15 -> 7, largest first), death saves
+ fw.usedSlots.pact=2;
+ const lr=applyLongRest(fw,derived(fw,data));
+ assert.equal(fw.currentHP,derived(fw,data).hp);
+ assert.equal(fw.usedSlots.pact,0);
+ assert.equal(fw.usedResources['indomitable']||0,0);
+ // 7 recovered from d10 (6 used -> 0 used) and remaining 1 from d8 (4 used -> 3 used)
+ assert.equal(fw.usedHitDice.d10,0);
+ assert.equal(fw.usedHitDice.d8,3);
+ assert.deepEqual(fw.deathSaves,{successes:0,failures:0});
+ assert.match(lr.summary,/7 Hit Dice/);
+
+ // Barbarian 2014 vs 2024 Rage recovery on Short Rest
+ const b14=character('2014','Barbarian',5);b14.usedResources={rage:3};
+ applyShortRest(b14,derived(b14,data));
+ assert.equal(b14.usedResources.rage,3,'2014 Barbarian does not recover Rage on Short Rest');
+ const b24=character('2024','Barbarian',5);b24.usedResources={rage:3};
+ applyShortRest(b24,derived(b24,data));
+ assert.equal(b24.usedResources.rage,2,'2024 Barbarian recovers 1 Rage on Short Rest');
+
+ // Monk Ki/Focus, Bard Inspiration (L1 Long vs L5 Short), Sorcerer Points, Paladin Lay on Hands & Channel Divinity, Druid Wild Shape
+ const monk=character('2014','Monk',6);monk.usedResources={ki:4};
+ assert.equal(derived(monk,data).classResources.find(r=>r.id==='ki').max,6);
+ applyShortRest(monk,derived(monk,data));assert.equal(monk.usedResources.ki||0,0);
+
+ const bard1=character('2014','Bard',1);bard1.stats.cha=16;bard1.usedResources={'bardic-inspiration':2};
+ assert.equal(derived(bard1,data).classResources.find(r=>r.id==='bardic-inspiration').max,3);
+ assert.equal(derived(bard1,data).classResources.find(r=>r.id==='bardic-inspiration').rest,'long');
+ applyShortRest(bard1,derived(bard1,data));assert.equal(bard1.usedResources['bardic-inspiration'],2);
+
+ const bard5=character('2014','Bard',5);bard5.stats.cha=18;bard5.usedResources={'bardic-inspiration':3};
+ assert.equal(derived(bard5,data).classResources.find(r=>r.id==='bardic-inspiration').rest,'short');
+ applyShortRest(bard5,derived(bard5,data));assert.equal(bard5.usedResources['bardic-inspiration']||0,0);
+
+ const sorc=character('2014','Sorcerer',7);sorc.usedResources={'sorcery-points':5};
+ assert.equal(derived(sorc,data).classResources.find(r=>r.id==='sorcery-points').max,7);
+ applyShortRest(sorc,derived(sorc,data));assert.equal(sorc.usedResources['sorcery-points'],5);
+ applyLongRest(sorc,derived(sorc,data));assert.equal(sorc.usedResources['sorcery-points']||0,0);
+
+ const pal=character('2014','Paladin',5);pal.usedResources={'lay-on-hands':15,'channel-divinity-paladin':1};
+ assert.equal(derived(pal,data).classResources.find(r=>r.id==='lay-on-hands').max,25);
+ applyShortRest(pal,derived(pal,data));
+ assert.equal(pal.usedResources['channel-divinity-paladin']||0,0);
+ assert.equal(pal.usedResources['lay-on-hands'],15);
+ applyLongRest(pal,derived(pal,data));assert.equal(pal.usedResources['lay-on-hands']||0,0);
+
+ const druid=character('2014','Druid',4);druid.usedResources={'wild-shape':2};
+ assert.equal(derived(druid,data).classResources.find(r=>r.id==='wild-shape').max,2);
+ applyShortRest(druid,derived(druid,data));assert.equal(druid.usedResources['wild-shape']||0,0);
+
+ // normalizeCharacter backward compatibility with legacy characters lacking new fields
+ const legacy={schema:1,edition:'2014',name:'Legacy',classes:[{id:find('classes','Wizard').id,level:3,subclass:''}],stats:{str:10,dex:12,con:12,int:16,wis:10,cha:10},skills:{},spells:[],feats:[],items:[],attacks:[],features:[]};
+ const norm=normalizeCharacter(legacy);
+ assert.equal(norm.usedSlots[1],0);assert.equal(norm.usedSlots.pact,0);
+ assert.equal(norm.usedHitDice.d6,0);assert.deepEqual(norm.usedResources,{});assert.deepEqual(norm.activeToggles,{});
+});
+
+test('Active combat toggles update AC, speed, resistances, melee STR damage, and notes without mutating base stats',()=>{
+ const barb=character('2014','Barbarian',9);barb.guided=false;barb.stats={str:16,dex:14,con:16,int:10,wis:10,cha:10};
+ equip(barb,'Greataxe','Longbow');
+ const baseD=derived(barb,data);
+ assert.equal(baseD.resistances.length,0);
+ assert.equal(baseD.weaponAttacks.find(w=>w.name==='Greataxe').damage,'1d12 + 3 slashing');
+ assert.equal(baseD.weaponAttacks.find(w=>w.name==='Longbow').damage,'1d8 + 2 piercing');
+
+ barb.activeToggles={rage:true};
+ const rageD=derived(barb,data);
+ assert.ok(rageD.resistances.includes('bludgeoning')&&rageD.resistances.includes('piercing')&&rageD.resistances.includes('slashing'));
+ // Level 9 Barbarian gets +3 rage damage on STR melee only, not ranged Longbow
+ assert.equal(rageD.weaponAttacks.find(w=>w.name==='Greataxe').damage,'1d12 + 6 slashing');
+ assert.equal(rageD.weaponAttacks.find(w=>w.name==='Longbow').damage,'1d8 + 2 piercing');
+
+ // Mage Armor, Shield spell, Bladesong, Haste, Bless on a Wizard
+ const wiz=character('2014','Wizard',5);wiz.guided=false;wiz.stats={str:8,dex:14,con:12,int:18,wis:10,cha:10};
+ assert.equal(derived(wiz,data).ac,12);
+ wiz.activeToggles={mageArmor:true};
+ assert.equal(derived(wiz,data).ac,15,'Mage Armor sets unarmored AC to 13 + DEX (2)');
+ wiz.activeToggles={mageArmor:true,shieldSpell:true};
+ assert.equal(derived(wiz,data).ac,20,'Shield adds +5 AC');
+ wiz.activeToggles={mageArmor:true,bladesong:true};
+ let bd=derived(wiz,data);
+ assert.equal(bd.ac,19,'Bladesong adds +INT (+4) AC');
+ assert.equal(bd.speed,40,'Bladesong adds +10 ft. speed');
+ wiz.activeToggles={mageArmor:true,haste:true,bless:true};
+ let hd=derived(wiz,data);
+ assert.equal(hd.ac,17,'Haste adds +2 AC');
+ assert.equal(hd.speed,60,'Haste doubles speed');
+ assert.ok(hd.combatNotes.some(n=>/Haste.*DEX/i.test(n)));
+ assert.ok(hd.combatNotes.some(n=>/Bless.*\+1d4/i.test(n)));
+
+ // Mage Armor does not apply when wearing armor
+ equip(wiz,'Leather Armor');
+ wiz.activeToggles={mageArmor:true};
+ assert.equal(derived(wiz,data).ac,13,'Leather Armor (11 + 2 DEX) overrides Mage Armor');
+});
+
+test('Fighting Styles auto-apply (Defense, Archery, Dueling, Thrown Weapon Fighting) without false positives',()=>{
+ // Unarmored Defense must NOT trigger Defense Fighting Style
+ const barb=character('2014','Barbarian',3);barb.stats={str:14,dex:14,con:14,int:10,wis:10,cha:10};
+ assert.deepEqual(derived(barb,data).fightingStyles,[]);
+
+ // Defense: +1 AC only when wearing armor
+ const f=character('2014','Fighter',3);f.guided=false;f.stats={str:16,dex:14,con:14,int:10,wis:10,cha:10};
+ f.features=['Fighting Style: Defense'];
+ assert.equal(derived(f,data).ac,12,'Defense does not apply unarmored');
+ equip(f,'Chain Mail');
+ assert.equal(derived(f,data).ac,17,'Chain Mail (16) + Defense (+1) = 17');
+
+ // Archery (+2 ranged hit), Dueling (+2 1H melee only, not 2H versatile or Greatsword), Thrown (+2 thrown dmg)
+ f.features=['Fighting Style: Archery','Dueling','Fighting Style: Thrown Weapon Fighting'];
+ equip(f,'Longbow','Longsword','Greatsword','Javelin');
+ const d=derived(f,data);
+ assert.ok(d.fightingStyles.includes('archery')&&d.fightingStyles.includes('dueling')&&d.fightingStyles.includes('thrown'));
+ const lb=d.weaponAttacks.find(w=>w.name==='Longbow');
+ assert.equal(lb.toHit,2+2+2,'DEX(+2) + PB(+2) + Archery(+2)');
+ assert.equal(lb.damage,'1d8 + 2 piercing','Dueling does not apply to ranged');
+ const ls=d.weaponAttacks.find(w=>w.name==='Longsword');
+ assert.equal(ls.damage,'1d8 + 5 slashing','STR(+3) + Dueling(+2) on 1H');
+ assert.equal(ls.versatile,'1d10 + 3 slashing','Dueling does NOT apply to 2H versatile');
+ const gs=d.weaponAttacks.find(w=>w.name==='Greatsword');
+ assert.equal(gs.damage,'2d6 + 3 slashing','Dueling does NOT apply to two-handed');
+ const jav=d.weaponAttacks.find(w=>w.name==='Javelin');
+ assert.equal(jav.damage,'1d6 + 7 piercing','STR(+3) + Dueling(+2) + Thrown(+2)');
+});
+
+test('Cantrip scaling at levels 1, 5, 11, 17 and Spell Attack / Save DC math',()=>{
+ assert.equal(cantripTier(1),1);assert.equal(cantripTier(4),1);
+ assert.equal(cantripTier(5),2);assert.equal(cantripTier(10),2);
+ assert.equal(cantripTier(11),3);assert.equal(cantripTier(16),3);
+ assert.equal(cantripTier(17),4);assert.equal(cantripTier(20),4);
+
+ const fireBolt=find('spells','Fire Bolt');
+ const rayOfFrost=find('spells','Ray of Frost');
+ const eldritchBlast=find('spells','Eldritch Blast');
+ const light=find('spells','Light');
+
+ assert.equal(scaleCantrip(fireBolt,1).scaled,'1d10 fire');
+ assert.equal(scaleCantrip(fireBolt,5).scaled,'2d10 fire');
+ assert.equal(scaleCantrip(fireBolt,11).scaled,'3d10 fire');
+ assert.equal(scaleCantrip(fireBolt,17).scaled,'4d10 fire');
+ assert.equal(scaleCantrip(rayOfFrost,11).scaled,'3d8 cold');
+ assert.equal(scaleCantrip(eldritchBlast,1).scaled,'1 beam of 1d10 force');
+ assert.equal(scaleCantrip(eldritchBlast,5).scaled,'2 beams of 1d10 force');
+ assert.equal(scaleCantrip(eldritchBlast,11).scaled,'3 beams of 1d10 force');
+ assert.equal(scaleCantrip(eldritchBlast,17).scaled,'4 beams of 1d10 force');
+ assert.equal(scaleCantrip(light,11),null,'Utility cantrips have no damage scaling');
+
+ // End-to-end derived() check on a level 11 Warlock/Wizard multiclass
+ const lock=character('2014','Warlock',11);lock.guided=false;lock.stats.cha=18;
+ lock.spells=[
+  {id:eldritchBlast.id,name:eldritchBlast.name,level:0,prepared:true},
+  {id:fireBolt.id,name:fireBolt.name,level:0,prepared:true},
+  {id:light.id,name:light.name,level:0,prepared:true},
+ ];
+ const d=derived(lock,data);
+ assert.equal(d.casting,'cha');
+ assert.equal(d.spellAttack,8,'PB(+4) + CHA(+4)');
+ assert.equal(d.spellDC,16,'8 + PB(+4) + CHA(+4)');
+ assert.equal(d.cantripTier,3);
+ assert.equal(d.scaledCantrips.length,2);
+ assert.equal(d.scaledCantrips.find(s=>s.name==='Eldritch Blast').scaled,'3 beams of 1d10 force');
+ assert.equal(d.scaledCantrips.find(s=>s.name==='Fire Bolt').scaled,'3d10 fire');
 });
