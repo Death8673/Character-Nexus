@@ -8,15 +8,18 @@ const normalized=s=>String(s||'').toLowerCase().replace(/[’']/g,'').replace(/[
 const profKey=o=>normalized(String(o?.name||o?.id||'').replace(/^(Tool|Skill): /i,''));
 export function subclassMatches(sub,cls){if(!sub||!cls||sub.category!=='subclasses'||sub.edition!==cls.edition)return false;const parent=sub.parent||'';return parent===cls.id||normalized(parent)===normalized(cls.name)||parent.startsWith('srd:classes:')&&normalized(parent.split(':').at(-1))===normalized(cls.name);}
 
+const allowed=(r,edition)=>r?.edition===edition&&!r.disabled&&r.approval!=='denied'&&((r.approval!=='reference-only'&&!r.referenceOnly)||r.approval==='allowed');
+const totalLevel=c=>c.classes.reduce((n,x)=>n+Number(x.level),0);
+const spellFilterMatches=(r,f,edition)=>r.category==='spells'&&allowed(r,edition)&&(!f.levels||f.levels.includes(Number(r.level)))&&(!f.names||f.names.some(n=>normalized(n)===normalized(r.name)))&&(!f.schools||f.schools.some(n=>normalized(n)===normalized(r.school)))&&(!f.classes||f.classes.some(n=>classSpellMember(r,n,edition)))&&(!f.ritual||r.ritual===true)&&(!f.attack||/spell attack/i.test((r.details||[]).join(' ')));
 const choiceValues=(c,key)=>Array.isArray(c.creationChoices?.[key])?c.creationChoices[key]:[];
 export function creationState(c,data){
- const byId=new Map(data.map(x=>[x.id,x])),fixed=[],features=[],langs=[],groups=[],missing=[],skills={},bonuses=Object.fromEntries(ABILITIES.map(a=>[a,0])),originFeats=[],seen=new Set(),warnings=[],saveGrants=[],grantedSpellNames=[],featApplications=[];
+ const byId=new Map(data.map(x=>[x.id,x])),ancestryLevel=totalLevel(c),baseSaves=byId.get(c.classes[0]?.id)?.saves||[],fixed=[],features=[],langs=[],groups=[],missing=[],skills={},bonuses=Object.fromEntries(ABILITIES.map(a=>[a,0])),originFeats=[],seen=new Set(),warnings=[],saveGrants=[],grantedSpellNames=[],featApplications=[];
  const addFeature=(f,source,level)=>{if((f.level||1)<=level)features.push({...f,source});};
  function grants(b,source,level){if(!b)return;for(const p of b.proficiencies||[])fixed.push(p);for(const p of b.languages||[])langs.push(p);for(const [a,n] of Object.entries(b.bonuses||{}))if(a in bonuses)bonuses[a]+=n;for(const f of b.features||[])addFeature(f,source,level);for(const [at,...spells] of b.grantedSpells||[])if(at<=level)grantedSpellNames.push(...spells);if(b.originFeat)originFeats.push({name:b.originFeat,note:b.originFeatNote||''});}
  function addGroups(b,prefix,source,level){for(const [i,g] of (b?.choices||[]).entries())if((g.level||1)<=level)groups.push({...g,key:prefix+':'+i,source});}
  function source(record,key,level=1,multi=false){if(!record)return;const b=record.builder;if(!b){missing.push(record.name);return;}if(b.partial)missing.push(record.name+' (partial)');const grant=multi?b.multi||{}:b;grants(grant,record.name,level);if(multi)for(const f of b.features||[])addFeature(f,record.name,level);addGroups(grant,key,record.name,level);if(multi){const progression=b.progressionChoices||[];addGroups({choices:progression},key+':progression',record.name,level);for(const [i,g] of (b.choices||[]).entries())if((g.level||1)<=level&&((g.level||1)>1||['feature','option'].includes(g.type))&&!progression.some(x=>x.label===g.label&&(x.level||1)===(g.level||1)))groups.push({...g,key:key+':extra-progression:'+i,source:record.name});}}
  // Fixed grants from background and ancestry are known before class skill choices.
- source(byId.get(c.background),'background:'+c.background);source(byId.get(c.race),'race:'+c.race);
+ source(byId.get(c.background),'background:'+c.background);source(byId.get(c.race),'race:'+c.race,totalLevel(c));
  c.classes.forEach((x,i)=>{let e=byId.get(x.id);source(e,'class:'+x.id,x.level,i>0);let sub=byId.get(x.subclass);if(subclassMatches(sub,e)&&x.level>=(e?.builder?.subclassLevel??(c.edition==='2024'?3:({Cleric:1,Druid:2,Sorcerer:1,Warlock:1,Wizard:2}[e?.name]||3))))source(sub,'subclass:'+sub.id,x.level);});
  // Official 2024 starting language rules (two additional standard languages).
  if(c.edition==='2024'){langs.push({id:'common',name:'Common'});groups.push({key:'standard-languages',label:'Additional languages',type:'language',choose:2,options:commonLanguages,source:'2024 character creation'});}
@@ -25,14 +28,14 @@ export function creationState(c,data){
  // Heritage first so its fixed grants and nested choices are resolved before choosing skills.
  groups.sort((a,b)=>Number(b.type==='heritage')-Number(a.type==='heritage'));
  let resolved=[];
- function applyFeat(f,key){
-  if(!f?.builder||f.disabled||f.approval==='denied'||(f.referenceOnly&&f.approval!=='allowed'))return;
+ function applyFeat(f,key,note=''){
+  if(!f?.builder||!allowed(f,c.edition)){if(f?.name)warnings.push('Feat requires staff approval: '+f.name);return;}
   if(f.builder.partial)missing.push(f.name+' (partial)');
   grants(f.builder,f.name,1);for(const p of f.builder.proficiencies||[]){seen.add(p.id);seen.add('prof:'+profKey(p));let k=skillKey(p.id);if(k)skills[k]=Math.max(skills[k]||0,1);}
   for(const l of f.builder.languages||[])seen.add('language:'+l.id);
-  addGroups(f.builder,key,f.name,1);featApplications.push(f.name);
+  const featBuilder=note&&f.name==='Magic Initiate'?{...f.builder,choices:(f.builder.choices||[]).map(g=>g.label==='Magic Initiate class'?{...g,options:g.options.filter(o=>o.name===note)}:g)}:f.builder;addGroups(featBuilder,key,f.name,1);featApplications.push(f.name);
  }
- for(const f of originFeats.slice())applyFeat(data.find(r=>r.category==='feats'&&r.edition===c.edition&&r.name===f.name&&!r.disabled&&r.approval!=='denied'),'origin:'+f.name);
+ for(const f of originFeats.slice())applyFeat(data.find(r=>r.category==='feats'&&r.edition===c.edition&&r.name===f.name&&!r.disabled&&r.approval!=='denied'),'origin:'+f.name,f.note);
  if(c.edition==='2014'&&byId.get(c.race)?.builder?.startingFeat){const options=data.filter(f=>f.category==='feats'&&f.edition==='2014'&&f.builder&&!f.disabled&&!f.referenceOnly&&f.approval!=='denied').map(f=>({id:f.id,name:f.name}));groups.push({key:'variant-human-feat',source:'Variant Human',label:'Starting feat',type:'originfeat',choose:1,options});}
 
 
@@ -42,17 +45,23 @@ export function creationState(c,data){
  }
  function resolveGroups(start){for(let i=start;i<groups.length;i++){
   let g=groups[i],values=uniq(choiceValues(c,g.key)),options=g.options||[],used=[];
-  let valid=options.filter(o=>!((g.type==='proficiency'&&(seen.has(o.id)||seen.has('prof:'+profKey(o))))||(g.type==='language'&&seen.has('language:'+o.id))||(['feature','option'].includes(g.type)&&seen.has('feature:'+o.id))||(g.type==='expertise'&&skills[o.id]!==1)||(g.type==='skill-expertise'&&skills[skillKey(o.id)]===2)||(g.type==='originfeat'&&!featEligible(byId.get(o.id),c,data,{bonuses,features,proficiencies:fixed}))||(g.type==='ability'&&Number(c.stats[o.id])+bonuses[o.id]+(o.bonus||1)>20)));
+  if(g.countByPB)g={...g,choose:2+Math.floor((Math.max(1,ancestryLevel)-1)/4)};
+  if(g.type==='spell-grant')options=[...new Map(data.filter(r=>spellFilterMatches(r,g.spellFilter||{},c.edition)).map(r=>[normalized(r.name),{id:r.id,name:r.name,level:r.level}])).values()].sort((a,b)=>a.name.localeCompare(b.name));
+  if(g.type==='named-feat')options=options.flatMap(o=>{const f=data.find(r=>r.category==='feats'&&r.name===o.name&&allowed(r,c.edition)&&r.builder);return f?[{...o,id:f.id}]:[]});
+  if(g.type==='weapon-mastery')options=options.filter(o=>fixed.some(p=>normalized(p.name)===normalized(o.name)||normalized(p.name)==='martialweapons'&&o.martial||normalized(p.name)==='simpleweapons'&&!o.martial));
+  let valid=options.filter(o=>!((g.type==='proficiency'&&(seen.has(o.id)||seen.has('prof:'+profKey(o))))||(g.type==='language'&&seen.has('language:'+o.id))||(['feature','option'].includes(g.type)&&seen.has('feature:'+o.id))||(g.type==='expertise'&&skills[o.id]!==1)||(['skill-expertise','proficiency-or-expertise'].includes(g.type)&&skills[skillKey(o.id)]===2)||(g.type==='originfeat'&&!featEligible(byId.get(o.id),c,data,{bonuses,features,proficiencies:fixed}))||(g.type==='ability'&&(Number(c.stats[o.id])+bonuses[o.id]+(o.bonus||1)>(o.max||20)||o.save&&c.edition==='2024'&&(baseSaves.includes(o.id)||saveGrants.includes(o.id))))||(g.type==='asi'&&Object.entries(o.bonuses||{}).some(([a,n])=>Number(c.stats[a])+bonuses[a]+n>20))));
   for(const v of values){if(used.length>=g.choose)break;let o=valid.find(o=>o.id===v);if(!o)continue;used.push(v);
-   if(g.type==='proficiency'||g.type==='skill-expertise'){fixed.push(o);seen.add(o.id);seen.add('prof:'+profKey(o));let k=skillKey(o.id);if(k)skills[k]=Math.max(skills[k]||0,g.type==='skill-expertise'?2:1);}
+   if(['proficiency','skill-expertise','proficiency-or-expertise'].includes(g.type)){fixed.push(o);seen.add(o.id);seen.add('prof:'+profKey(o));let k=skillKey(o.id);if(k)skills[k]=Math.max(skills[k]||0,g.type==='skill-expertise'||g.type==='proficiency-or-expertise'&&skills[k]===1?2:1);}
    if(g.type==='language'){langs.push(o);seen.add('language:'+o.id);}
    if(['feature','option'].includes(g.type)){seen.add('feature:'+o.id);if(o.grantedSpells)grantedSpellNames.push(...o.grantedSpells);if(o.feature)addFeature(o.feature,g.source,999);else addFeature({name:o.name,level:g.level||1,details:[]},g.source,999);}
-   if(g.type==='originfeat'){originFeats.push({name:o.name,note:g.source});applyFeat(byId.get(o.id),g.key+':'+o.id);}
+   if(g.type==='spell-grant')grantedSpellNames.push(o.name);
+   if(g.type==='weapon-mastery')addFeature({name:'Weapon mastery: '+o.name,level:g.level||1,details:['Chosen mastery weapon.']},g.source,999);
+   if(['originfeat','named-feat'].includes(g.type)){originFeats.push({name:o.name,note:g.source});applyFeat(byId.get(o.id),g.key+':'+o.id);}
    if(g.type==='ability'&&o.id in bonuses){bonuses[o.id]+=o.bonus||1;if(o.save)saveGrants.push(o.id);}if(g.type==='expertise')skills[o.id]=2;
    if(g.type==='asi')for(const [a,n] of Object.entries(o.bonuses||{}))if(a in bonuses)bonuses[a]+=n;
-   if(g.type==='heritage'&&o.grants){grants(o.grants,g.source+' / '+o.name,1);for(const p of o.grants.proficiencies||[]){seen.add(p.id);let k=skillKey(p.id);if(k)skills[k]=Math.max(skills[k]||0,1);}for(const l of o.grants.languages||[])seen.add('language:'+l.id);addGroups(o.grants,g.key+':'+o.id,g.source+' / '+o.name,1);}
+   if(g.type==='heritage'&&o.grants){grants(o.grants,g.source+' / '+o.name,ancestryLevel);for(const p of o.grants.proficiencies||[]){seen.add(p.id);let k=skillKey(p.id);if(k)skills[k]=Math.max(skills[k]||0,1);}for(const l of o.grants.languages||[])seen.add('language:'+l.id);addGroups(o.grants,g.key+':'+o.id,g.source+' / '+o.name,ancestryLevel);}
   }
-  resolved.push({...g,options:valid,selected:used});
+  if(valid.length<g.choose){warnings.push(g.source+': '+g.label+' needs manual review ('+valid.length+' eligible catalogue options for '+g.choose+' choices).');resolved.push({...g,options:valid,selected:used,manualReview:true});}else resolved.push({...g,options:valid,selected:used});
  }}
  resolveGroups(0);
  // Expertise only grants expertise to proficient skills, not an extra proficiency.
@@ -73,7 +82,7 @@ export function creationState(c,data){
    options=options.filter(o=>Object.entries(o.bonuses||{}).every(([a,n])=>Number(c.stats[a])+bonuses[a]+n<=20));
    for(const f of data.filter(f=>f.category==='feats'&&f.edition===c.edition&&!f.disabled&&!f.referenceOnly&&f.approval!=='denied'&&f.builder&&f.name!=='Ability Score Improvement')){
     const kind=f.builder.featType;if(c.edition==='2024'&&(epic?kind!=='epic-boon':!['general','origin'].includes(kind)))continue;
-    if((!f.builder.repeatable&&(selectedFeats.includes(f.id)||originFeats.some(v=>v.name===f.name)))||!featEligible(f,c,data,{bonuses,features,proficiencies:fixed}))continue;
+    if((!f.builder.repeatable&&(selectedFeats.includes(f.id)||originFeats.some(v=>v.name===f.name)))||!featEligible(f,c,data,{bonuses,features,proficiencies:fixed,levelOverride:l+ancestryLevel-Number(x.level)}))continue;
     options.push({id:'feat:'+f.id,name:f.name,feat:f.id});
    }
    const selected=uniq(choiceValues(c,key)).filter(v=>options.some(o=>o.id===v)).slice(0,1);
@@ -90,13 +99,19 @@ export function setCreationChoice(c,state,key,id,checked){
 }
 export function effectiveStats(c,state){return Object.fromEntries(ABILITIES.map(a=>[a,Number(c.stats[a])+(c.guided?state.bonuses[a]||0:0)]));}
 export function featEligible(r,c,data,state=creationState(c,data)){
- if(!r?.builder)return true;const p=r.builder.prerequisites,level=c.classes.reduce((n,x)=>n+x.level,0),stats=effectiveStats(c,state);
+ if(!r?.builder)return true;const p=r.builder.prerequisites,level=state.levelOverride??c.classes.reduce((n,x)=>n+x.level,0),stats=effectiveStats(c,state);
  if(Array.isArray(p))return p.every(x=>!x.ability_score||stats[x.ability_score.index]>=x.minimum_score);
  if(c.edition==='2024'&&r.name==='Grappler'&&Math.max(stats.str,stats.dex)<13)return false;
  if(!p)return true;
  if(p.minimum_level&&level<p.minimum_level)return false;
  if(p.anyStats&&!Object.entries(p.anyStats).some(([a,n])=>stats[a]>=n))return false;
- if(p.spellcasting&&!state.features.some(f=>/Spellcasting|Pact Magic/i.test(f.name)))return false;
+ const casting=state.features.some(f=>/Spellcasting|Pact Magic/i.test(f.name));
+ if(p.spellcasting&&!casting)return false;
+ if(p.preparedCaster&&!c.classes.some(cl=>['Cleric','Druid','Paladin','Wizard','Artificer'].includes(data.find(r=>r.id===cl.id)?.name)))return false;
+ if(p.classes&&!c.classes.some(cl=>p.classes.includes(data.find(r=>r.id===cl.id)?.name)))return false;
+ const background=data.find(r=>r.id===c.background)?.name;
+ if(p.spellcastingOrBackground&&!casting&&background!==p.spellcastingOrBackground)return false;
+ if(p.martialOrBackground&&background!==p.martialOrBackground&&!state.proficiencies.some(x=>normalized(x.name)==='martialweapons'))return false;
  if(p.proficiency&&!(state.proficiencies||[]).some(o=>normalized(o.id)===normalized(p.proficiency)||normalized(o.name)===normalized(p.proficiency)))return false;
  if(p.feature_named&&!state.features.some(f=>f.name===p.feature_named))return false;
  return true;
@@ -110,7 +125,8 @@ export function spellEligible(r,c,data){
   const listed=(rows)=>rows?.some(([at,...names])=>cl.level>=at&&names.some(n=>normalized(n)===normalized(r.name)));
   if(listed(sub?.builder?.grantedSpells)||listed(e.builder?.grantedSpells))return true;
   const third=thirdCaster(e,sub),profane=profaneSoul(e,sub)?profaneMagic(cl.level):null;
-  if(!listed(sub?.builder?.accessSpells)&&!classSpellMember(r,third?'Wizard':profane?'Warlock':e.name,c.edition)&&!(c.edition==='2014'&&sub?.name==='Divine Soul'&&classSpellMember(r,'Cleric',c.edition)))return false;
+  const expanded=[c.background,c.race].some(id=>data.find(x=>x.id===id)?.builder?.accessSpellLevels?.some(([at,...names])=>at===Number(r.level)&&names.some(n=>normalized(n)===normalized(r.name))));
+  if(!expanded&&!listed(sub?.builder?.accessSpells)&&!classSpellMember(r,third?'Wizard':profane?'Warlock':e.name,c.edition)&&!(c.edition==='2014'&&sub?.name==='Divine Soul'&&classSpellMember(r,'Cleric',c.edition)))return false;
   const sc=e.builder?.levels?.find(x=>x.level===cl.level)?.spellcasting;
   if(profane)return r.level>=0&&r.level<=profane.slotLevel;
   if(third&&cl.level>=3)return r.level===0||r.level<=(cl.level>=19?4:cl.level>=13?3:cl.level>=7?2:1);

@@ -1,3 +1,4 @@
+import {extraBackground,extraFeat,extraRace,enhanceFeatChoices} from './option-wave41.mjs';
 import {enrichExtraSubclass} from './subclass-expansion.mjs';
 // Small original mechanical summaries and structured grants for options missing
 // machine-readable rules. Existing open/licensed and local-pack records take priority.
@@ -239,10 +240,10 @@ function classBuilder(r){
 }
 export function enrichBuilder(r){
  if(r.local)return r;
- if(r.category==='backgrounds')return background(r);
- if(r.category==='races')return raceBuilder(r);
+ if(r.category==='backgrounds')return extraBackground(background(r),background);
+ if(r.category==='races')return extraRace(raceBuilder(r));
  if(r.category==='spells')return spellEnrichment(r);
- if(r.category==='feats')return feat(r);
+ if(r.category==='feats')return enhanceFeatChoices(extraFeat(feat(r)));
  if(r.category==='subclasses')return enrichExtraSubclass(subclass(r));
  if(r.category==='classes')return classBuilder(r);
  return r;

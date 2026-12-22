@@ -36,14 +36,20 @@ export function derived(c,data){
  slots=Array.from({length:9},(_,i)=>Number(c.slotsOverride?.[i]??slots[i]??0));
  const featNames=new Set(c.guided?[...creation.featApplications,...creation.originFeats.map(x=>x.name),...creation.selectedFeats.map(id=>data.find(e=>e.id===id)?.name)]:c.feats.map(id=>data.find(e=>e.id===id)?.name));
  if(featNames.has('Tough'))hp+=2*l;
+ if(featNames.has('Boon of Fortitude'))hp+=40;
  if(c.guided&&creation.features.some(f=>f.name==='Dwarven Toughness'))hp+=l;
- const race=data.find(e=>e.id===c.race),speed=(race?.builder?.speed??30)+(featNames.has('Mobile')?10:0)+(c.guided&&creation.features.some(f=>f.name==='Stalker’s Prowess'||f.name==="Stalker's Prowess")?10:0);
+ const race=data.find(e=>e.id===c.race);let speed=(race?.builder?.speed??30)+(featNames.has('Mobile')?10:0)+(c.guided&&creation.features.some(f=>f.name==='Stalker’s Prowess'||f.name==="Stalker's Prowess")?10:0);
+ if(featNames.has('Speedy'))speed+=10;if(featNames.has('Boon of Speed'))speed+=30;
+ if(c.guided&&creation.features.some(f=>f.name==='Fleet of Foot'||f.name==='Swift'&&f.source.includes('Grove cervan')))speed=Math.max(speed,35);
  let unarmoredAC=10+mods.dex;
  if(c.guided){
   if(creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Barbarian'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.con);
   if(creation.features.some(f=>f.name==='Unarmored Defense'&&f.source==='Monk'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.wis);
   if(creation.features.some(f=>f.name==='Natural Armor')&&race?.name?.includes('Tortle'))unarmoredAC=17;
   if(creation.features.some(f=>f.name==='Genie’s Splendor'))unarmoredAC=Math.max(unarmoredAC,10+mods.dex+mods.cha);
+  if(creation.features.some(f=>['Armored Casing','Chameleon Carapace'].includes(f.name))||race?.name?.startsWith('Lizardfolk'))unarmoredAC=Math.max(unarmoredAC,13+mods.dex);
+  if(race?.name==='Loxodon')unarmoredAC=Math.max(unarmoredAC,12+mods.con);
+  if(race?.name==='Hedge')unarmoredAC=14+mods.dex;
   if(creation.features.some(f=>f.name==='Integrated Protection'))unarmoredAC++;
  }
  let initiative=mods.dex+(featNames.has('Alert')?(c.edition==='2024'?pb:5):0);
@@ -80,7 +86,7 @@ export function validate(c,data){
  for(const spell of c.spells){let e=data.find(d=>d.id===spell.id);if(e&&!spellEligible(e,c,data))warnings.push('Verify spell access (including subclass or feat): '+spell.name);}
  if(c.guided){
  if(!c.race)errors.push('Choose a race or species.');if(!c.background)errors.push('Choose a background.');if(creation.warnings.length)warnings.push(...creation.warnings);
- for(const g of creation.groups)if(g.selected.length!==g.choose)errors.push(g.source+': choose '+g.choose+' — '+g.label+'.');
+ for(const g of creation.groups)if(g.selected.length!==g.choose&&!g.manualReview)errors.push(g.source+': choose '+g.choose+' — '+g.label+'.');
  for(const name of creation.missing)warnings.push('Manual rules review required: '+name);
  if(AB.some(a=>stats[a]>30))errors.push('Effective ability score cannot exceed 30.');
  for(const id of c.feats){const f=data.find(r=>r.id===id);if(f&&!featEligible(f,c,data,creation))errors.push('Feat prerequisites not met: '+f.name);}
