@@ -141,11 +141,34 @@ export function buildEffects(raw, category) {
     if (Object.keys(fl).length) ef.abilityFloors = fl;
   }
 
-  // ASI choice preset
-  const asi = clean(raw.asiChoices);
+  // Capped ability bonuses (e.g. CON +2 up to 20)
+  if (raw.cappedAbilityBonuses && typeof raw.cappedAbilityBonuses === 'object') {
+    const cap = {};
+    for (const a of AB) {
+      const entry = raw.cappedAbilityBonuses[a];
+      if (!entry || typeof entry !== 'object') continue;
+      const bonus = intOrNull(entry.bonus);
+      const max = intOrNull(entry.max ?? 20);
+      if (Number.isNaN(bonus)) errors.push(a.toUpperCase() + ' capped bonus must be a whole number.');
+      else if (bonus && (bonus < -10 || bonus > 10)) errors.push(a.toUpperCase() + ' capped bonus must be between -10 and +10.');
+      else if (Number.isNaN(max)) errors.push(a.toUpperCase() + ' cap max must be a whole number.');
+      else if (max !== null && (max < 1 || max > 30)) errors.push(a.toUpperCase() + ' cap max must be between 1 and 30.');
+      else if (bonus) cap[a] = { bonus, max: max ?? 20 };
+    }
+    if (Object.keys(cap).length) ef.cappedAbilityBonuses = cap;
+  }
+
+  // ASI choice preset (with optional restricted abilities whitelist)
+  const asiObj = raw.asiChoices && typeof raw.asiChoices === 'object' ? raw.asiChoices : null;
+  const asi = clean(asiObj ? (asiObj.preset || asiObj.type) : raw.asiChoices);
   if (asi) {
     if (!['2-1', '1-1-1', '2-1-or-1-1-1', '1'].includes(asi)) errors.push('Invalid ASI choice preset.');
-    else ef.asiChoices = asi;
+    else {
+      const rawAb = Array.isArray(asiObj?.abilities) ? asiObj.abilities : (Array.isArray(raw.asiAbilities) ? raw.asiAbilities : []);
+      const restricted = [...new Set(rawAb.filter((a) => AB.includes(a)))];
+      if (restricted.length > 0 && restricted.length < AB.length) ef.asiChoices = { preset: asi, abilities: restricted };
+      else ef.asiChoices = asi;
+    }
   }
 
   // Skill proficiencies, expertise, and skill choices
@@ -173,12 +196,21 @@ export function buildEffects(raw, category) {
     ['hpPerLevel', 'HP per level', -10, 20],
     ['initiativeBonus', 'Initiative bonus', -10, 20],
     ['darkvision', 'Darkvision', 0, 300],
+    ['attunementSlotsBonus', 'Attunement slots bonus', -3, 10],
   ]) {
     const n = intOrNull(raw[k]);
     if (Number.isNaN(n)) errors.push(label + ' must be a whole number.');
     else if (n !== null && (n < min || n > max)) errors.push(label + ' must be between ' + min + ' and ' + max + '.');
     else if (n) ef[k] = n;
   }
+
+  // Unarmored / no-shield AC conditions & level gate
+  if (raw.requiresUnarmored) ef.requiresUnarmored = true;
+  if (raw.requiresNoShield) ef.requiresNoShield = true;
+  const minLv = intOrNull(raw.minLevel);
+  if (Number.isNaN(minLv)) errors.push('Unlock level must be a whole number.');
+  else if (minLv !== null && (minLv < 1 || minLv > 20)) errors.push('Unlock level must be between 1 and 20.');
+  else if (minLv && minLv > 1) ef.minLevel = minLv;
 
   // Weapon automation (items)
   if (category === 'items' && raw.weapon && typeof raw.weapon === 'object') {
@@ -239,6 +271,31 @@ export function buildEffects(raw, category) {
     : String(raw.conditionImmunities || '').split(',').map((s) => s.trim().toLowerCase());
   const ciClean = [...new Set(ci.map((s) => clean(s).toLowerCase()).filter(Boolean))];
   if (ciClean.length) ef.conditionImmunities = ciClean;
+
+  // Choice-based resistance
+  if (raw.resistanceChoice && typeof raw.resistanceChoice === 'object') {
+    const cnt = intOrNull(raw.resistanceChoice.count);
+    if (Number.isNaN(cnt)) errors.push('Resistance choice count must be a whole number.');
+    else if (cnt && (cnt < 1 || cnt > 5)) errors.push('Resistance choice count must be between 1 and 5.');
+    else if (cnt) {
+      const from = [...new Set((raw.resistanceChoice.from || []).map((v) => clean(v).toLowerCase()).filter((v) => DAMAGE_TYPES.includes(v)))];
+      ef.resistanceChoice = from.length ? { count: cnt, from } : { count: cnt };
+    }
+  }
+
+  // Optional tiered level-gated effects
+  if (Array.isArray(raw.tieredEffects) && raw.tieredEffects.length) {
+    const tiers = [];
+    for (const tier of raw.tieredEffects) {
+      if (!tier || typeof tier !== 'object') continue;
+      const tLv = intOrNull(tier.minLevel);
+      if (Number.isNaN(tLv) || tLv === null || tLv < 1 || tLv > 20) { errors.push('Each tiered effect needs a minLevel from 1 to 20.'); continue; }
+      const sub = buildEffects({ ...tier, minLevel: undefined, tieredEffects: undefined }, category);
+      errors.push(...sub.errors);
+      if (sub.effects) tiers.push({ minLevel: tLv, ...sub.effects });
+    }
+    if (tiers.length) ef.tieredEffects = tiers;
+  }
 
   return { effects: Object.keys(ef).length ? ef : null, errors };
 }

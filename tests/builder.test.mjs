@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {enrichClass} from '../class-enrichment.mjs';
 import {enrichCatalogueMetadata} from '../metadata.mjs';
 import {enrichBuilder} from '../builder-enrichment.mjs';
-import {mergeCatalogue,selectable,derived,newCharacter,validate,normalizeCharacter,normalizePack} from '../rules.mjs';
+import {mergeCatalogue,selectable,derived,newCharacter,validate,normalizeCharacter,normalizePack,itemRequiresAttunement} from '../rules.mjs';
 import {applyShortRest,applyLongRest,cantripTier,scaleCantrip} from '../combat.mjs';
 import {creationState,spellEligible,subclassMatches} from '../creation.mjs';
 import {buildCells} from '../export.mjs';
@@ -339,7 +339,7 @@ test('buildCustomEntry and formFromRecord round-trip effects and validate errors
 
 // ---- SRD mechanical automation (built-in catalogue effects) ----
 const srdItem=(name,ed='2014')=>{const row=data.find(x=>x.category==='items'&&x.name===name&&x.edition===ed&&x.referenceOnly!==true&&x.rights==='CC-BY-4.0');assert.ok(row,'SRD item '+name+' '+ed);return row;};
-const equip=(c,...names)=>{for(const n of names){const r=srdItem(n,c.edition);c.items.push({id:r.id,name:r.name,qty:1,equipped:true});}return c;};
+const equip=(c,...names)=>{for(const n of names){const r=srdItem(n,c.edition);c.items.push({id:r.id,name:r.name,qty:1,equipped:true,...(itemRequiresAttunement(r)?{attuned:true}:{})});}return c;};
 
 test('SRD catalogue effects are only on SRD/open CC-BY entries',()=>{
  const withEffects=data.filter(r=>r.effects);
@@ -616,4 +616,200 @@ test('Cantrip scaling at levels 1, 5, 11, 17 and Spell Attack / Save DC math',()
  assert.equal(d.scaledCantrips.length,2);
  assert.equal(d.scaledCantrips.find(s=>s.name==='Eldritch Blast').scaled,'3 beams of 1d10 force');
  assert.equal(d.scaledCantrips.find(s=>s.name==='Fire Bolt').scaled,'3d10 fire');
+});
+
+
+// ---- Smarter Builder & Item Rules ----
+
+test('Attunement requirement gates effects and enforces 3-slot limit',()=>{
+ const c=character('2014','Fighter',5);c.guided=false;c.stats.dex=14;
+ const cloak=srdItem('Cloak of Protection');
+ const plate=srdItem('Plate Armor');
+ assert.equal(itemRequiresAttunement(cloak),true);
+ assert.equal(itemRequiresAttunement(plate),false);
+
+ // Non-attunement item applies when equipped
+ c.items.push({id:plate.id,name:plate.name,qty:1,equipped:true});
+ assert.equal(derived(c,data).ac,18);
+
+ // Attunement item equipped-but-unattuned does NOT apply effects
+ c.items.push({id:cloak.id,name:cloak.name,qty:1,equipped:true,attuned:false});
+ let d=derived(c,data);
+ assert.equal(d.ac,18,'Unattuned Cloak of Protection must not add AC');
+ assert.equal(d.saves.dex,2,'Unattuned Cloak of Protection must not add save bonus');
+ assert.equal(d.attunedCount,0);
+ assert.equal(d.attunedMax,3);
+
+ // Attuning activates effects
+ c.items[1].attuned=true;
+ d=derived(c,data);
+ assert.equal(d.ac,19);
+ assert.equal(d.saves.dex,3);
+ assert.equal(d.attunedCount,1);
+
+ // >3 attuned items triggers validation error
+ for(const name of ['Gauntlets of Ogre Power','Amulet of Health','Headband of Intellect']){
+  const r=srdItem(name);
+  c.items.push({id:r.id,name:r.name,qty:1,equipped:true,attuned:true});
+ }
+ assert.equal(derived(c,data).attunedCount,4);
+ const v=validate(c,data);
+ assert.ok(v.errors.some(e=>e.includes('Too many attuned items (4 / 3)')),'Expected attunement limit error, got: '+v.errors.join('; '));
+
+ // Backward compatibility in normalizeCharacter
+ const norm=normalizeCharacter(JSON.parse(JSON.stringify(c)));
+ assert.equal(norm.items[1].attuned,true);
+});
+
+test('Artificer L10/14/18, Mystic Conflux, and custom attunementSlotsBonus stack cleanly',async()=>{
+ const {buildCustomEntry,combineCatalogue}=await import('../custom-content.mjs');
+ const artClass={id:'local:classes:2014:artificer',name:'Artificer',category:'classes',edition:'2014',source:'Homebrew',rights:'Author-owned',hitDie:8,saves:['con','int'],details:['Artificer test class.']};
+ const bonusRing=buildCustomEntry({mode:'new',category:'items',edition:'2014',name:'Ring of Extra Attunement',itemType:'Ring',rarity:'Rare',details:'+1 attunement slot.',effects:{attunementSlotsBonus:1}}).entry;
+ const mysticFeat=buildCustomEntry({mode:'new',category:'feats',edition:'2014',name:'Mystic Conflux',details:'You can attune to up to four magic items.'}).entry;
+ const mysticExplicit=buildCustomEntry({mode:'new',category:'feats',edition:'2014',name:'Mystic Conflux (Explicit)',details:'+1 attunement slot.',effects:{attunementSlotsBonus:1}}).entry;
+ const cat=combineCatalogue(data,[{id:'local-custom-entries',name:'My custom content',entries:[artClass,bonusRing,mysticFeat,mysticExplicit]}]);
+
+ // Artificer scaling: L9 -> 3, L10 -> 4, L14 -> 5, L18 -> 6
+ const a=newCharacter('art','2014');a.classes=[{id:artClass.id,level:9,subclass:''}];
+ assert.equal(derived(a,cat).attunedMax,3);
+ a.classes[0].level=10;assert.equal(derived(a,cat).attunedMax,4);
+ a.classes[0].level=14;assert.equal(derived(a,cat).attunedMax,5);
+ a.classes[0].level=18;assert.equal(derived(a,cat).attunedMax,6);
+
+ // Mystic Conflux adds +1 (without double-counting if explicit attunementSlotsBonus is present)
+ a.feats=[mysticFeat.id];
+ assert.equal(derived(a,cat).attunedMax,7);
+ a.feats=[mysticExplicit.id];
+ assert.equal(derived(a,cat).attunedMax,7,'Mystic Conflux with explicit attunementSlotsBonus must not double-count');
+
+ // Custom attunementSlotsBonus stacks on top of Artificer + Mystic Conflux
+ a.items=[{id:bonusRing.id,name:bonusRing.name,qty:1,equipped:true}];
+ assert.equal(derived(a,cat).attunedMax,8);
+
+ // normalizePack validates attunementSlotsBonus
+ assert.throws(()=>normalizePack({schema:1,entries:[{...bonusRing,effects:{attunementSlotsBonus:99}}]}),/attunementSlotsBonus/);
+});
+
+test('requiresUnarmored and requiresNoShield prevent Bracers of Defense from stacking with armor or shield',()=>{
+ for(const ed of ['2014','2024']){
+  const c=character(ed,'Fighter',5);c.guided=false;c.stats.dex=16;
+  const bracers=srdItem('Bracers of Defense',ed);
+  c.items.push({id:bracers.id,name:bracers.name,qty:1,equipped:true,attuned:true});
+  assert.equal(derived(c,data).ac,15,ed+' unarmored + Bracers of Defense = 10 + 3 + 2');
+
+  // Equipping Plate drops Bracers bonus
+  const plate=srdItem('Plate Armor',ed);
+  c.items.push({id:plate.id,name:plate.name,qty:1,equipped:true});
+  assert.equal(derived(c,data).ac,18,ed+' Plate Armor disables Bracers of Defense');
+
+  // Removing Plate and equipping Shield also disables Bracers bonus
+  c.items.pop();
+  const shield=srdItem('Shield',ed);
+  c.items.push({id:shield.id,name:shield.name,qty:1,equipped:true});
+  assert.equal(derived(c,data).ac,15,ed+' Shield disables Bracers of Defense (13 + 2 shield, not 17)');
+ }
+});
+
+test('Restricted ASI choices and capped ability bonuses (Belt of Dwarvenkind & Ioun Stones)',async()=>{
+ const {buildCustomEntry,combineCatalogue}=await import('../custom-content.mjs');
+ // Half-feat restricted to STR or DEX
+ const halfFeat=buildCustomEntry({mode:'new',category:'feats',edition:'2014',name:'Nimble Brawler',details:'+1 STR or DEX.',effects:{asiChoices:{preset:'1',abilities:['str','dex']}}}).entry;
+ // 2024-style 3-stat background
+ const bg3=buildCustomEntry({mode:'new',category:'backgrounds',edition:'2024',name:'Guild Smith',details:'+2/+1 or +1/+1/+1 to STR, CON, or CHA.',effects:{asiChoices:{preset:'2-1-or-1-1-1',abilities:['str','con','cha']}}}).entry;
+ const cat=combineCatalogue(data,[{id:'local-custom-entries',name:'My custom content',entries:[halfFeat,bg3]}]);
+
+ const f=character('2024','Fighter',1);f.background=bg3.id;f.stats={str:10,dex:10,con:10,int:10,wis:10,cha:10};
+ const bgGroup=creationState(f,cat).groups.find(g=>g.source==='Guild Smith'&&g.type==='asi');
+ assert.ok(bgGroup,'Background ASI group present');
+ // 3 abilities => 6 (+2/+1) + 1 (+1/+1/+1) = 7 options, all using only str/con/cha
+ assert.equal(bgGroup.options.length,7);
+ for(const o of bgGroup.options)for(const k of Object.keys(o.bonuses))assert.ok(['str','con','cha'].includes(k),k);
+
+ // Half-feat restricted to str/dex
+ const c14=character('2014','Fighter',4);c14.stats={str:14,dex:14,con:10,int:10,wis:10,cha:10};
+ const advGroup=creationState(c14,cat).groups.find(g=>g.type==='advancement');
+ c14.creationChoices[advGroup.key]=['feat:'+halfFeat.id];
+ const featGroup=creationState(c14,cat).groups.find(g=>g.source==='Nimble Brawler'&&g.type==='ability');
+ assert.deepEqual(featGroup.options.map(o=>o.id),['str','dex']);
+
+ // Capped ability bonuses: SRD Belt of Dwarvenkind (CON +2 up to 20)
+ for(const ed of ['2014','2024']){
+  const b=character(ed,'Fighter',5);b.guided=false;
+  const belt=srdItem('Belt of Dwarvenkind',ed);
+  b.items.push({id:belt.id,name:belt.name,qty:1,equipped:true,attuned:true});
+  b.stats.con=16;assert.equal(derived(b,data).stats.con,18,ed+' CON 16 -> 18');
+  b.stats.con=19;assert.equal(derived(b,data).stats.con,20,ed+' CON 19 -> 20');
+  b.stats.con=20;assert.equal(derived(b,data).stats.con,20,ed+' CON 20 -> 20');
+  b.stats.con=22;assert.equal(derived(b,data).stats.con,22,ed+' CON 22 stays 22');
+  assert.equal(derived(b,data).darkvision,60,ed);
+  assert.ok(derived(b,data).resistances.includes('poison'),ed);
+ }
+
+ // SRD Ioun Stone of Agility (DEX +2 up to 20)
+ const io=character('2014','Rogue',5);io.guided=false;io.stats.dex=19;
+ const stone=srdItem('Ioun Stone of Agility','2014');
+ io.items.push({id:stone.id,name:stone.name,qty:1,equipped:true,attuned:true});
+ assert.equal(derived(io,data).stats.dex,20);
+});
+
+test('Choice-based resistances work for Dragonborn, 2024 Tiefling, Ring & Armor of Resistance',()=>{
+ // Dragonborn (2014 & 2024)
+ for(const [ed,raceName] of [['2014',"Dragonborn (Player's Handbook)"],['2024','Dragonborn']]){
+  const c=character(ed,'Fighter',1);c.race=find('races',raceName,ed).id;
+  const g=creationState(c,data).groups.find(x=>x.type==='resistance');
+  assert.ok(g,ed+' Dragonborn resistance choice group');
+  assert.deepEqual(g.options.map(o=>o.id),['acid','cold','fire','lightning','poison']);
+  c.creationChoices[g.key]=['cold'];
+  assert.ok(derived(c,data).resistances.includes('cold'),ed+' Dragonborn cold resistance');
+ }
+
+ // 2024 Tiefling
+ const t24=character('2024','Warlock',1);t24.race=find('races','Tiefling','2024').id;
+ const tg=creationState(t24,data).groups.find(x=>x.type==='resistance');
+ assert.deepEqual(tg.options.map(o=>o.id),['fire','necrotic','poison']);
+ t24.creationChoices[tg.key]=['necrotic'];
+ assert.ok(derived(t24,data).resistances.includes('necrotic'));
+
+ // Ring of Resistance & Armor of Resistance (inline item resistance picker)
+ for(const [ed,itemName] of [['2014','Ring of Resistance'],['2024','Ring of Resistance'],['2014','Armor of Resistance'],['2024','Armor of Resistance']]){
+  const c=character(ed,'Fighter',5);c.guided=false;
+  const r=srdItem(itemName,ed);
+  c.items.push({id:r.id,name:r.name,qty:1,equipped:true,attuned:false,resistance:'cold'});
+  if(itemRequiresAttunement(r)){
+   assert.deepEqual(derived(c,data).resistances,[],ed+' '+itemName+' unattuned should not grant resistance');
+   c.items[0].attuned=true;
+  }
+  assert.deepEqual(derived(c,data).resistances,['cold'],ed+' '+itemName+' grants chosen cold resistance when active');
+ }
+});
+
+test('Level-gated effects (minLevel and tieredEffects) respect class and character levels',async()=>{
+ const {buildCustomEntry,combineCatalogue}=await import('../custom-content.mjs');
+ const sub=buildCustomEntry({
+  mode:'new',category:'subclasses',edition:'2014',name:'Plague Ward',parent:'Fighter',
+  details:'Level 7 grants poison immunity.',
+  effects:{minLevel:7,immunities:['poison'],conditionImmunities:['poisoned']},
+ }).entry;
+ const race=buildCustomEntry({
+  mode:'new',category:'races',edition:'2014',name:'Starborn',
+  details:'Gains darkvision at 5 and necrotic resistance at 10.',
+  effects:{tieredEffects:[{minLevel:5,darkvision:60},{minLevel:10,resistances:['necrotic']}]},
+ }).entry;
+ const cat=combineCatalogue(data,[{id:'local-custom-entries',name:'My custom content',entries:[sub,race]}]);
+
+ // Fighter 3 / Wizard 4 (total level 7, but Fighter level is only 3 -> subclass L7 effect MUST stay inactive)
+ const c=character('2014','Fighter',3);c.guided=false;c.classes[0].subclass=sub.id;
+ c.classes.push({id:find('classes','Wizard','2014').id,level:4,subclass:''});
+ c.race=race.id;
+ let d=derived(c,cat);
+ assert.deepEqual(d.immunities,[],'Subclass minLevel 7 must use class level (3), not total level (7)');
+ assert.equal(d.darkvision,60,'Species tiered effect minLevel 5 activates at total level 7');
+ assert.deepEqual(d.resistances,[],'Species tiered effect minLevel 10 not active yet at total level 7');
+
+ // Raise Fighter to 7 (total 11): both subclass L7 immunity and species L10 resistance activate
+ c.classes[0].level=7;
+ d=derived(c,cat);
+ assert.deepEqual(d.immunities,['poison']);
+ assert.deepEqual(d.conditionImmunities,['poisoned']);
+ assert.ok(d.resistances.includes('necrotic'));
 });

@@ -170,3 +170,8 @@ footer{max-width:1380px;border-top:1px solid #715739;text-align:center;padding:2
 .cantrip-badge{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:#2b2042;border:1px solid var(--gold);color:var(--gold);white-space:nowrap}
 .slot-override-box{margin-top:12px}
 @media (max-width:600px){.spell-summary{grid-template-columns:1fr}.combat-toggles{grid-template-columns:1fr}}
+
+.attunement-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 12px;margin:8px 0;border:1px solid #49375a;border-radius:8px;background:#ffffff06}
+.attunement-bar.is-over{border-color:#d9534f;background:#d9534f18}
+.item-res-select{padding:.35rem .5rem;font-size:.9rem}
+.attune-hint{color:var(--muted);font-size:.85rem}
